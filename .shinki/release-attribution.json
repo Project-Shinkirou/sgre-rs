@@ -1,0 +1,10 @@
+{
+  "adapter_branch": "shinki",
+  "release_sequence": 1,
+  "upstream_identity": {
+    "repo": "https://github.com/AlpaGit/sgre-rs",
+    "ref_kind": "branch",
+    "ref_name": "master",
+    "commit": "bdf1bf4206e6d847f25f4cfd6a900171f488c39d"
+  }
+}

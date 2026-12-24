@@ -56,7 +56,7 @@ binary = path.read_bytes()
 validate(binary, target)
 if b"shinki_emu_query" not in binary:
     raise SystemExit("missing CoreKit query symbol")
-PLUGIN = "shinki.emu.kaleido"
+PLUGIN = "sgre-rs"
 VERSION = tomllib.loads((HERE / "Cargo.toml").read_text("utf-8"))["package"]["version"]
 files = {
     LIBRARY: binary,

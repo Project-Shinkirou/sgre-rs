@@ -16,7 +16,7 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 use browser::*;
 
-const PLUGIN_ID: abi::Bytes = abi::Bytes::from_static(b"shinki.emu.kaleido");
+const PLUGIN_ID: abi::Bytes = abi::Bytes::from_static(b"sgre-rs");
 const FAMILY_ID: abi::Bytes = abi::Bytes::from_static(b"kaleido");
 const FAMILY_NAME: abi::Bytes = abi::Bytes::from_static(b"Kaleido ADV Workshop");
 const FORMATS: [abi::Bytes; 1] = [FAMILY_ID];

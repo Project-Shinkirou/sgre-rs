@@ -1,0 +1,10 @@
+{
+  "display_name": "Kaleido ADV Workshop",
+  "android_context": "optional",
+  "implementations": [
+    {
+      "plugin_id": "sgre-rs",
+      "family_id": "kaleido"
+    }
+  ]
+}

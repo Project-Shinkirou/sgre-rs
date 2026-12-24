@@ -1,12 +1,18 @@
 {
-  "plugin_id": "shinki.emu.kaleido",
+  "plugin_id": "sgre-rs",
   "family_id": "kaleido",
   "display_name": "Kaleido ADV Workshop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "crate": "shinki_emu_kaleido",
   "prebuilt": "../../../target/web",
   "license": "GPL-3.0-only",
-  "licenses": ["LICENSE","crates/shinki/LICENSE"],
-  "userFiles": ["KaleidoSaves/"],
-  "abi_layout": "53484b4900040002"
+  "licenses": [
+    "LICENSE",
+    "crates/shinki/LICENSE"
+  ],
+  "userFiles": [
+    "KaleidoSaves/"
+  ],
+  "abi_layout": "53484b4900040002",
+  "target": "wasm32-unknown-unknown"
 }

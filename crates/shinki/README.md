@@ -32,3 +32,9 @@ For Web install wasm-bindgen-cli 0.2.130 and the wasm32-unknown-unknown Rust tar
 ## Attribution
 
 The adapter uses CoreKit e1de471. The ABI boundary and CPU lease plumbing were adapted from shinki-emu-flyingshine 8654a92 (GPL-3.0-only). Upstream engine code comes from AlpaGit/sgre-rs bdf1bf4 (ISC). The combined core is GPL-3.0-only. Source and dependency revisions are available in the release tag and Cargo.lock.
+
+## Catalog packages
+
+Starting with release 0.1.1, the registered fork ID is `sgre-rs`. The engine family remains `kaleido`. For users of the earlier local package (`shinki.emu.kaleido`), select the new core and keep the existing save directory. Back up saves before switching.
+
+The release tag names the user-facing version. Catalog ZIPs use the CoreKit fork version derived from the upstream commit, adapter commit and reviewed sequence in `.shinki/release-attribution.json`. After building the five local packages from a clean commit, run `python crates/shinki/release.py --corekit /path/to/ShinkiEMU-CoreKit --out target/catalog <native-zips> <web-zip>` using CoreKit e1de471. The verifier checks each output before copying it into the release directory.
