@@ -12,8 +12,25 @@ crate-type = ["cdylib"]
 [dependencies]
 anyhow.workspace = true
 m2-host = { path = "../m2-host" }
+shinki-emu-abi = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "e1de471b7ae6c54a6c1e7fe1b9f1f27cec92d922" }
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 m2-render = { path = "../m2-render" }
 pollster = "0.4"
-shinki-emu-abi = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "e1de471b7ae6c54a6c1e7fe1b9f1f27cec92d922" }
+wgpu = "24"
 shinki-emu-sdk = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "e1de471b7ae6c54a6c1e7fe1b9f1f27cec92d922", default-features = false, features = ["runtime"] }
-sgre-app = { path = "../sgre-app" }
+[target.'cfg(target_os = "android")'.dependencies]
+sgre-android = { path = "../sgre-android", default-features = false }
+
+[target.'cfg(not(any(target_os = "android",target_arch = "wasm32")))'.dependencies]
+sgre-app = { path = "../sgre-app", default-features = false }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+# Allow SDK-independent Rust checks on non-Apple hosts.
+blake3 = { version = "1", features = ["pure"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sgre-web = { path = "../sgre-web" }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["OffscreenCanvas"] }

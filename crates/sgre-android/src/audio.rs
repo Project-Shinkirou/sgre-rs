@@ -28,6 +28,26 @@ pub struct AudioBridge {
 }
 
 impl AudioBridge {
+    /// Use the Manager audio service, including its clocked headless endpoint.
+    pub fn for_host() -> (Self, m2_audio::AudioRenderer) {
+        let (controller, renderer) = AudioEngine::create(MixerConfig {
+            sample_rate: DEFAULT_SAMPLE_RATE,
+            ..Default::default()
+        })
+        .expect("valid mixer configuration");
+        (
+            Self {
+                controller,
+                #[cfg(target_os = "android")]
+                stream: None,
+                sample_rate: DEFAULT_SAMPLE_RATE,
+                paused: false,
+                active_handles: HashMap::new(),
+            },
+            renderer,
+        )
+    }
+
     /// Initializes `m2-audio` and opens a low-latency stereo AAudio output stream on Android.
     ///
     /// If AAudio cannot be opened, continues muted so gameplay never fails.

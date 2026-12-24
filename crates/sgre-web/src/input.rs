@@ -14,6 +14,7 @@ const GAMEPAD_DEADZONE: f32 = 0.22;
 #[derive(Debug, Default)]
 pub struct WebInputState {
     keyboard_keys: u32,
+    function_keys: u32,
     gamepad_keys: u32,
     virtual_keys: u32,
     pulse_keys: u32,
@@ -57,6 +58,19 @@ impl WebInputState {
 
     /// Processes a DOM `keydown` or `keyup` event by `KeyboardEvent.code`.
     pub fn on_key_code(&mut self, code: &str, pressed: bool) {
+        let function = match code {
+            "F2" => 2,
+            "F3" => 4,
+            "F4" => 8,
+            "F8" => 128,
+            "F9" | "Digit1" => 256,
+            _ => 0,
+        };
+        if pressed {
+            self.function_keys |= function;
+        } else {
+            self.function_keys &= !function;
+        }
         let bit = Self::map_dom_key_code(code);
         if bit != 0 {
             if pressed {
@@ -215,6 +229,7 @@ impl WebInputState {
     /// Clears all held keys/buttons on window blur or visibility loss so inputs never stick.
     pub fn clear_held(&mut self) {
         self.keyboard_keys = 0;
+        self.function_keys = 0;
         self.gamepad_keys = 0;
         self.virtual_keys = 0;
         self.pulse_keys = 0;
@@ -256,7 +271,7 @@ impl WebInputState {
         }
 
         FrameInput {
-            function_keys: 0,
+            function_keys: self.function_keys,
             keys,
             stick_x: self.stick_x,
             stick_y: self.stick_y,

@@ -6,18 +6,27 @@ license.workspace = true
 rust-version.workspace = true
 description = "Interactive PC runtime and headless visual verification runner for STEINS;GATE RE:BOOT (winit + wgpu + cpal + m2-audio + WebM VP9/Opus)"
 
+[features]
+default = ["desktop"]
+desktop = ["dep:cpal", "dep:winit", "dep:tracing-subscriber", "dep:png", "dep:wgpu", "dep:pollster"]
+
+[[bin]]
+name = "sgre-app"
+path = "src/main.rs"
+required-features = ["desktop"]
+
 [dependencies]
 anyhow.workspace = true
-cpal = "0.15"
+cpal = { version = "0.15", optional = true }
 m2-archive = { path = "../m2-archive" }
 m2-audio = { path = "../m2-audio" }
 m2-host = { path = "../m2-host" }
 m2-media = { path = "../m2-media" }
 m2-motion = { path = "../m2-motion" }
 m2-render = { path = "../m2-render" }
-png = "0.17"
-pollster = "0.4"
+png = { version = "0.17", optional = true }
+pollster = { version = "0.4", optional = true }
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-wgpu = "24"
-winit = "0.30"
+tracing-subscriber = { optional = true, version = "0.3", features = ["env-filter"] }
+wgpu = { version = "24", optional = true }
+winit = { version = "0.30", optional = true }

@@ -14,10 +14,10 @@ pub mod save_store;
 pub mod video;
 pub mod yuv;
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "activity"))]
 mod android_app;
 #[cfg(target_os = "android")]
 mod mediandk;
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "activity"))]
 pub use android_app::android_main;

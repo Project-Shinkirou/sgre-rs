@@ -221,21 +221,30 @@ impl Renderer {
             backends: wgpu::Backends::all(),
             ..Default::default()
         });
-        let adapter = instance
+        Self::headless_on(&instance, vram_budget_bytes).await
+    }
+
+    /// Allow hosts to keep the graphics runtime loaded until the render thread has joined.
+    pub async fn headless_on(instance: &wgpu::Instance, vram_budget_bytes: usize) -> Result<Self> {
+        let preferred = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: None,
                 force_fallback_adapter: false,
             })
-            .await
-            .or(instance
+            .await;
+        let adapter = if let Some(adapter) = preferred {
+            adapter
+        } else {
+            instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::LowPower,
                     compatible_surface: None,
                     force_fallback_adapter: true,
                 })
-                .await)
-            .ok_or(RenderError::NoAdapter)?;
+                .await
+                .ok_or(RenderError::NoAdapter)?
+        };
 
         let mut features = wgpu::Features::empty();
         if adapter

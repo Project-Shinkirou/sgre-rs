@@ -1,5 +1,7 @@
 # sgre-rs
 
+This fork provides the independent [ShinkiEMU Kaleido core](crates/shinki/README.md). The following sections describe the upstream applications. For Manager downloads see [Releases](https://github.com/Project-Shinkirou/sgre-rs/releases).
+
 Open-source pure-Rust multiplatform runtime (PC, Web/WASM, Android) for M2LIB / E-mote 3.03 / Squirrel 2.2.4 visual novels, targeting **STEINS;GATE RE:BOOT** (`SGRE`).
 
 > **Note:** This repository contains engine code only. It does **not** include any game assets, scripts, fonts, audio, video, proprietary binaries, or decryption keys. Running the runtime or the local integration tests requires your own legally purchased Steam copy of STEINS;GATE RE:BOOT.

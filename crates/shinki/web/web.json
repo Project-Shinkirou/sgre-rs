@@ -1,0 +1,12 @@
+{
+  "plugin_id": "shinki.emu.kaleido",
+  "family_id": "kaleido",
+  "display_name": "Kaleido ADV Workshop",
+  "version": "0.1.0",
+  "crate": "shinki_emu_kaleido",
+  "prebuilt": "../../../target/web",
+  "license": "GPL-3.0-only",
+  "licenses": ["LICENSE","crates/shinki/LICENSE"],
+  "userFiles": ["KaleidoSaves/"],
+  "abi_layout": "53484b4900040002"
+}

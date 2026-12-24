@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+#[cfg(feature = "desktop")]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use m2_audio::{
     AudioController, AudioEngine, AudioRenderer, DEFAULT_SAMPLE_RATE, ExternalStreamConfig,
@@ -12,6 +13,7 @@ use m2_host::{Host, SoundCommand};
 /// Owns the real-time `cpal` output stream and bridges M2LIB `Sound` commands + voice RMS levels.
 pub struct AudioBridge {
     controller: AudioController,
+    #[cfg(feature = "desktop")]
     _stream: Option<cpal::Stream>,
     /// Tracks active voice handles and whether they are character dialogue voices for lip-sync.
     active_handles: HashMap<i32, bool>,
@@ -28,6 +30,7 @@ impl AudioBridge {
         (
             Self {
                 controller,
+                #[cfg(feature = "desktop")]
                 _stream: None,
                 active_handles: HashMap::new(),
             },
@@ -39,6 +42,7 @@ impl AudioBridge {
     ///
     /// If no OS audio device is available (e.g. headless CI), keeps the `AudioController` alive
     /// without a stream so the game still runs cleanly.
+    #[cfg(feature = "desktop")]
     pub fn new(enable_output: bool) -> Self {
         let (stream, sample_rate) = if enable_output {
             match open_cpal_output() {
@@ -267,6 +271,7 @@ impl AudioBridge {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn open_cpal_output() -> anyhow::Result<(cpal::Stream, u32, AudioController)> {
     let cpal_host = cpal::default_host();
     let device = cpal_host
@@ -309,6 +314,7 @@ fn open_cpal_output() -> anyhow::Result<(cpal::Stream, u32, AudioController)> {
     Ok((stream, sample_rate, controller))
 }
 
+#[cfg(feature = "desktop")]
 fn build_f32_stream<E>(
     device: &cpal::Device,
     cfg: &cpal::StreamConfig,
@@ -352,6 +358,7 @@ where
     Ok(stream)
 }
 
+#[cfg(feature = "desktop")]
 fn build_i16_stream<E>(
     device: &cpal::Device,
     cfg: &cpal::StreamConfig,
@@ -391,6 +398,7 @@ where
     Ok(stream)
 }
 
+#[cfg(feature = "desktop")]
 fn build_u16_stream<E>(
     device: &cpal::Device,
     cfg: &cpal::StreamConfig,

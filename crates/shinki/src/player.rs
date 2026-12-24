@@ -2,6 +2,17 @@ use super::*;
 use anyhow::{Result, ensure};
 use m2_host::{FrameInput, FsArchiveProvider, Host, HostConfig, key};
 use m2_render::{DEFAULT_VRAM_BUDGET_BYTES, Renderer};
+#[cfg(target_os = "android")]
+use sgre_android::{
+    audio::AudioBridge,
+    save_store::FileSaveStore,
+    video::{VideoManager, VideoSourceBackend},
+};
+#[cfg(target_os = "android")]
+#[allow(dead_code)]
+#[path = "../../sgre-app/src/config.rs"]
+mod config;
+#[cfg(not(target_os = "android"))]
 use sgre_app::{audio::AudioBridge, config, save_store::FileSaveStore, video::VideoManager};
 use std::{
     collections::VecDeque,
@@ -144,9 +155,17 @@ pub fn run(
     input: &InputState,
     canvas: &CanvasShared,
     sink: &HostAudioSink,
+    instance: &wgpu::Instance,
 ) -> Result<()> {
     let root = dir.canonicalize()?;
     let saves = options.saves.unwrap_or_else(|| {
+        #[cfg(target_os = "android")]
+        if let Some(base) = std::env::var_os("SHINKI_EMU_DATA_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            return base.join("saves/kaleido/sgre");
+        }
         config::resolve_save_dir(None)
             .with_file_name("shinki-kaleido")
             .join("sgre")
@@ -162,14 +181,30 @@ pub fn run(
     );
     let data = root.join("wind3d11data");
     let seed = config::resolve_seed(&root)?;
-    let mut r = pollster::block_on(Renderer::new_headless(DEFAULT_VRAM_BUDGET_BYTES))?;
+    let budget = if cfg!(target_os = "android") {
+        192 * 1024 * 1024
+    } else {
+        DEFAULT_VRAM_BUDGET_BYTES
+    };
+    let mut r = pollster::block_on(Renderer::headless_on(instance, budget))?;
+    #[cfg(target_os = "android")]
+    let mut v = VideoManager::new(VideoSourceBackend::Local {
+        data_root: data.clone(),
+        seed: seed.clone(),
+    });
+    #[cfg(not(target_os = "android"))]
     let mut v = VideoManager::new(&data, &seed);
+    #[cfg(not(target_os = "android"))]
     ensure!(v.is_available(), "ffmpeg is required for video playback");
     let (mut ab, mut mixer) = AudioBridge::for_host();
     let mut cfg = HostConfig::new(seed);
     cfg.steam_os = true;
     cfg.language = options.language;
     cfg.external_movie_clock = true;
+    #[cfg(target_os = "android")]
+    {
+        cfg.vfs_cache_limit_bytes = 32 * 1024 * 1024;
+    }
     let mut h = Host::new(
         cfg,
         Box::new(FsArchiveProvider::new(&data)),
@@ -182,12 +217,21 @@ pub fn run(
     let mut next = start;
     let mut pixels = Vec::new();
     let result = (|| -> Result<()> {
-        for generation in 1u64.. {
+        let step = Duration::from_secs_f64(1. / 60.);
+        let mut generation = 0;
+        let mut catch_up = 0;
+        loop {
             if cancel.load(Ordering::Acquire) || h.exit_requested() {
                 break;
             }
             if input.paused.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(10));
+                #[cfg(target_os = "android")]
+                v.set_paused(true);
+                while input.paused.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                #[cfg(target_os = "android")]
+                v.set_paused(false);
                 next = Instant::now();
                 continue;
             }
@@ -201,6 +245,15 @@ pub fn run(
             };
             pcm = buffer;
             r.capture_screens(&mut h.scene().borrow_mut(), &mut h.vfs().borrow_mut())?;
+            next += step;
+            // Keep the simulation, movie time and 800-frame PCM blocks in lockstep
+            // when software rendering takes longer than one presentation period.
+            if generation > 0 && next < Instant::now() && catch_up < 5 {
+                catch_up += 1;
+                continue;
+            }
+            catch_up = 0;
+            generation += 1;
             r.render_scene_to_rgba8(
                 &h.scene().borrow(),
                 &mut h.vfs().borrow_mut(),
@@ -218,7 +271,7 @@ pub fn run(
             pixels = previous
                 .and_then(|p| Arc::try_unwrap(p.pixels).ok())
                 .unwrap_or_default();
-            next += Duration::from_secs_f64(1. / 60.);
+
             if next.elapsed() > Duration::from_millis(100) {
                 next = Instant::now();
             }

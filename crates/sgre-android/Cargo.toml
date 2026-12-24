@@ -10,6 +10,10 @@ description = "Android APK runtime for STEINS;GATE RE:BOOT (NativeActivity + wgp
 name = "sgre_android"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["activity"]
+activity = ["dep:android-activity", "dep:android_logger", "dep:winit"]
+
 [dependencies]
 anyhow.workspace = true
 m2-archive = { path = "../m2-archive" }
@@ -28,12 +32,12 @@ wgpu = "24"
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Pin 0.6.0 (jni 0.21) to avoid android-activity 0.6.1 / jni 0.22 startup abort under ARM translation.
-android-activity = { version = "=0.6.0", features = ["native-activity"] }
-android_logger = { version = "0.15", default-features = false }
+android-activity = { optional = true, version = "=0.6.0", features = ["native-activity"] }
+android_logger = { optional = true, version = "0.15", default-features = false }
 libc = "0.2"
 log = "0.4"
 tracing = { version = "0.1", features = ["log"] }
-winit = { version = "0.30", default-features = false, features = ["rwh_06", "android-native-activity"] }
+winit = { optional = true, version = "0.30", default-features = false, features = ["rwh_06", "android-native-activity"] }
 
 [dev-dependencies]
 flate2.workspace = true

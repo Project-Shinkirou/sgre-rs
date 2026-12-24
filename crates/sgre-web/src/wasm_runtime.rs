@@ -108,6 +108,7 @@ pub struct WasmRuntime {
     renderer: Renderer,
     backend_info: String,
     host: Host,
+    movie_source: String,
     audio: WebAudioBridge,
     input: WebInputState,
     movies: MovieTracker,
@@ -616,7 +617,7 @@ impl WasmRuntime {
         }
         let saves = SharedWebSaveStore::new(raw_store);
 
-        let mut host_cfg = HostConfig::new(seed);
+        let mut host_cfg = HostConfig::new(seed.clone());
         host_cfg.steam_os = true;
         host_cfg.language = if language.is_empty() {
             String::from("en")
@@ -643,6 +644,7 @@ impl WasmRuntime {
             renderer,
             backend_info,
             host,
+            movie_source: seed,
             audio,
             input: WebInputState::new(),
             movies: MovieTracker::new(),
@@ -710,4 +712,69 @@ fn build_archive_provider(
     }
 
     Ok(provider)
+}
+
+// The Shinki worker owns its canvas. Feed WebCodecs bounded, timestamped
+// packets from the normal game VFS without buffering complete movies.
+#[wasm_bindgen]
+pub struct BrowserMovie {
+    demux: m2_media::WebmDemuxer<m2_archive::MkvDecryptReader<Box<dyn m2_host::ReadSeek>>>,
+    packet: m2_media::WebmPacket,
+}
+#[wasm_bindgen]
+impl WasmRuntime {
+    pub fn movie_stream(&self, id: f64) -> Result<BrowserMovie, JsValue> {
+        let path = self
+            .host
+            .scene()
+            .borrow()
+            .movies
+            .get(&(id as u64))
+            .filter(|m| m.playing)
+            .map(|m| m.path.clone())
+            .ok_or_else(|| JsValue::from_str("Movie not active"))?;
+        let stream = self
+            .host
+            .open_raw_stream(&path)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?
+            .ok_or_else(|| JsValue::from_str("Movie file missing"))?;
+        let demux = m2_media::WebmDemuxer::open_encrypted(stream, &self.movie_source, &path)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(BrowserMovie {
+            demux,
+            packet: Default::default(),
+        })
+    }
+}
+#[wasm_bindgen]
+impl BrowserMovie {
+    pub fn duration_ms(&self) -> f64 {
+        self.demux.duration_secs().unwrap_or(0.) * 1000.
+    }
+    pub fn channels(&self) -> u32 {
+        self.demux.audio_track().map_or(0, |a| a.channels)
+    }
+    pub fn next_packet(&mut self) -> Result<u8, JsValue> {
+        while self
+            .demux
+            .next_packet_into(&mut self.packet)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?
+        {
+            match self.packet.kind {
+                m2_media::WebmTrackKind::Video => return Ok(1),
+                m2_media::WebmTrackKind::Audio => return Ok(2),
+                _ => {}
+            }
+        }
+        Ok(0)
+    }
+    pub fn time_us(&self) -> f64 {
+        self.packet.timestamp_ns as f64 / 1000.
+    }
+    pub fn key_frame(&self) -> bool {
+        self.packet.is_keyframe
+    }
+    pub fn packet_bytes(&self) -> Uint8Array {
+        Uint8Array::from(self.packet.data.as_slice())
+    }
 }
