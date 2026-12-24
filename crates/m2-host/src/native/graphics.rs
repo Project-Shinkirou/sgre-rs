@@ -31,6 +31,8 @@ pub struct AffineState {
 /// Userdata stored in every `LayerBase`-derived or drawable Squirrel instance.
 #[derive(Debug)]
 pub struct LayerHandle {
+    capture: Option<crate::scene::CaptureFrame>,
+    raw: Option<RawImageState>,
     pub id: u64,
     scene: Weak<RefCell<SceneGraph>>,
     pub owner_val: Value,
@@ -76,6 +78,8 @@ impl LayerHandle {
         Self {
             id,
             scene,
+            capture: None,
+            raw: None,
             owner_val: Value::Null,
             width,
             height,
@@ -314,23 +318,18 @@ pub fn register_graphics_classes(
         })
         .build();
     let native_tex_cls = NativeClassBuilder::new()
-        .method("constructor", |_, _| Ok(Value::Null))
-        .method("getSize", |_, _| {
-            let t = Table::new_ref();
-            t.borrow_mut().insert_str("width", Value::Int(1920));
-            t.borrow_mut().insert_str("height", Value::Int(1080));
-            Ok(Value::Table(t))
-        })
-        .method("getActiveBounds", |_, _| {
-            let t = Table::new_ref();
-            {
-                let mut m = t.borrow_mut();
-                m.insert_str("left", Value::Int(0));
-                m.insert_str("top", Value::Int(0));
-                m.insert_str("width", Value::Int(1920));
-                m.insert_str("height", Value::Int(1080));
+        .method("constructor", |vm, args| {
+            if let (Some(i), Some(raw)) = (
+                args.this(vm).as_instance(),
+                raw_image(args.get_or_null(vm, 0)),
+            ) {
+                i.borrow_mut().set_userdata(raw);
             }
-            Ok(Value::Table(t))
+            Ok(Value::Null)
+        })
+        .method("getSize", |vm, args| Ok(texture_bounds(args.this(vm))))
+        .method("getActiveBounds", |vm, args| {
+            Ok(texture_bounds(args.this(vm)))
         })
         .method("setSmoothing", |_, _| Ok(Value::Null))
         .build();
@@ -2653,16 +2652,72 @@ fn build_layer_raster_class(base: ClassRef, scene: Rc<RefCell<SceneGraph>>) -> C
         .build()
 }
 
-struct RawImageState {
+#[derive(Debug, Clone, Default)]
+pub(super) struct RawImageState {
+    rgb: Arc<[u8]>,
     width: i32,
     height: i32,
     updated: bool,
+}
+
+impl RawImageState {
+    pub(super) fn as_texture(&self, origin: [f32; 2]) -> Option<m2_motion::AlternateTexture> {
+        if self.rgb.is_empty() || self.rgb.len() != self.width as usize * self.height as usize * 3 {
+            return None;
+        }
+        let rgba: Vec<_> = self
+            .rgb
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect();
+        Some(m2_motion::AlternateTexture {
+            width: self.width as u32,
+            height: self.height as u32,
+            rgba: rgba.into(),
+            origin,
+        })
+    }
+    fn resize_from(&mut self, src: &[u8], width: usize, height: usize, channels: usize) -> bool {
+        let (w, h) = (self.width as usize, self.height as usize);
+        if w == 0
+            || h == 0
+            || w > 4096
+            || h > 4096
+            || width == 0
+            || height == 0
+            || width
+                .checked_mul(height)
+                .and_then(|n| n.checked_mul(channels))
+                != Some(src.len())
+        {
+            return false;
+        }
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let at = (((2 * y + 1) * height / (2 * h)) * width + (2 * x + 1) * width / (2 * w))
+                    * channels;
+                rgb.extend_from_slice(&src[at..at + 3]);
+            }
+        }
+        self.rgb = rgb.into();
+        self.updated = true;
+        true
+    }
+}
+
+pub(super) fn raw_image(v: &Value) -> Option<RawImageState> {
+    let item = v.as_instance()?.borrow();
+    item.userdata_ref::<RawImageState>()
+        .cloned()
+        .or_else(|| item.userdata_ref::<LayerHandle>()?.raw.clone())
 }
 
 fn build_raw_image_class(psb_classes: PsbClasses) -> ClassRef {
     NativeClassBuilder::new()
         .userdata(|| RawImageState {
             width: 256,
+            rgb: Default::default(),
             height: 256,
             updated: false,
         })
@@ -2723,7 +2778,15 @@ fn build_raw_image_class(psb_classes: PsbClasses) -> ClassRef {
         .method("trim", |_, _| Ok(Value::Null))
         .method("copy", |_, _| Ok(Value::Null))
         .method("copyOver", |_, _| Ok(Value::Null))
-        .method("stretchCopy", |_, _| Ok(Value::Null))
+        .method("stretchCopy", |vm, args| {
+            let source = (0..args.len()).find_map(|i| raw_image(args.get_or_null(vm, i)));
+            if let (Some(src), Some(dst)) = (source, args.this(vm).as_instance()) {
+                if let Some(raw) = dst.borrow_mut().userdata_mut::<RawImageState>() {
+                    raw.resize_from(&src.rgb, src.width as usize, src.height as usize, 3);
+                }
+            }
+            Ok(Value::Null)
+        })
         .method("boxBlur", |_, _| Ok(Value::Null))
         .method("grayscale", |_, _| Ok(Value::Null))
         .method("adjustGamma", |_, _| Ok(Value::Null))
@@ -2731,15 +2794,48 @@ fn build_raw_image_class(psb_classes: PsbClasses) -> ClassRef {
         .method("adjustLevel", |_, _| Ok(Value::Null))
         .method("negate", |_, _| Ok(Value::Null))
         .method("fillAlpha", |_, _| Ok(Value::Null))
-        .method("store", {
-            let psb_c = psb_classes.clone();
-            move |_, _| Ok(psb_c.wrap_binary(std::sync::Arc::from([] as [u8; 0])))
+        .method("store", move |vm, args| {
+            let Some(src) = raw_image(args.this(vm)) else {
+                return Ok(Value::Bool(false));
+            };
+            let binary = psb_classes.wrap_binary(src.rgb);
+            if let Some(dst) = args.get(vm, 0).cloned() {
+                vm.call_method(&dst, "storeBinary", &[binary])?;
+                Ok(Value::Bool(true))
+            } else {
+                Ok(binary)
+            }
         })
         .method("restore", |vm, args| {
-            let _ = args
-                .get(vm, 0)
-                .and_then(Value::as_instance)
-                .map(|i| i.borrow().userdata_ref::<BinaryData>().is_some());
+            let this = args.this(vm).clone();
+            let src = args.get_or_null(vm, 0).clone();
+            let binary = if src
+                .as_instance()
+                .is_some_and(|i| i.borrow().userdata_ref::<BinaryData>().is_some())
+            {
+                src
+            } else {
+                vm.call_method(&src, "restoreBinary", &[])?
+            };
+            let Some(bytes) = binary.as_instance().and_then(|i| {
+                i.borrow()
+                    .userdata_ref::<BinaryData>()
+                    .map(|b| Arc::<[u8]>::from(b.as_slice()))
+            }) else {
+                return Ok(Value::Bool(false));
+            };
+            let Some(inst) = this.as_instance() else {
+                return Ok(Value::Bool(false));
+            };
+            let mut g = inst.borrow_mut();
+            let Some(raw) = g.userdata_mut::<RawImageState>() else {
+                return Ok(Value::Bool(false));
+            };
+            if bytes.len() != raw.width as usize * raw.height as usize * 3 {
+                return Ok(Value::Bool(false));
+            }
+            raw.rgb = bytes;
+            raw.updated = true;
             Ok(Value::Bool(true))
         })
         .method("oozeColor", |_, _| Ok(Value::Null))
@@ -2758,7 +2854,15 @@ fn build_raw_tex_class(
             let sc = s();
             let hooks = raw_tex_hooks;
             move |vm, args| {
+                let source = raw_image(args.get_or_null(vm, 0));
                 let res = init_layer_instance(vm, &args, &sc, LayerKind::RawTex)?;
+                if let (Some(image), Some(i)) = (source, args.this(vm).as_instance())
+                    && let Some(handle) = i.borrow_mut().userdata_mut::<LayerHandle>()
+                {
+                    handle.width = image.width as f32;
+                    handle.height = image.height as f32;
+                    handle.raw = Some(image);
+                }
                 if let Some(id) = layer_id_of(args.this(vm)) {
                     hooks.borrow_mut().push((id, args.this(vm).make_weakref()));
                 }
@@ -3334,13 +3438,15 @@ fn build_capture_class(layer_base: ClassRef, scene: Rc<RefCell<SceneGraph>>) -> 
     NativeClassBuilder::derived(layer_base)
         .method("constructor", move |vm, args| {
             let mut sg = sc.borrow_mut();
+            let capture = sg.capture_frame(layer_id_of(args.get_or_null(vm, 0)));
             let w = sg.width as f32;
             let h = sg.height as f32;
             let id = sg.create_layer(LayerKind::Captured, None);
             drop(sg);
             if let Some(inst) = args.this(vm).as_instance().cloned() {
-                inst.borrow_mut()
-                    .set_userdata(LayerHandle::new(id, Rc::downgrade(&sc), w, h));
+                let mut handle = LayerHandle::new(id, Rc::downgrade(&sc), w, h);
+                handle.capture = Some(capture);
+                inst.borrow_mut().set_userdata(handle);
             }
             Ok(Value::Null)
         })
@@ -3369,7 +3475,28 @@ fn build_capture_class(layer_base: ClassRef, scene: Rc<RefCell<SceneGraph>>) -> 
             ))
         })
         .method("setOffset", |_, _| Ok(Value::Null))
-        .method("storeThumbnail", |_, _| Ok(Value::Bool(true)))
+        .method("storeThumbnail", |vm, args| {
+            let Some(src) = args.this(vm).as_instance() else {
+                return Ok(Value::Bool(false));
+            };
+            let guard = src.borrow();
+            let Some(h) = guard.userdata_ref::<LayerHandle>() else {
+                return Ok(Value::Bool(false));
+            };
+            let Some(frame) = h.capture.as_ref().and_then(|c| c.get()) else {
+                return Ok(Value::Bool(false));
+            };
+            let ok = args
+                .get_or_null(vm, 0)
+                .as_instance()
+                .and_then(|i| {
+                    i.borrow_mut()
+                        .userdata_mut::<RawImageState>()
+                        .map(|raw| raw.resize_from(frame, h.width as usize, h.height as usize, 4))
+                })
+                .unwrap_or(false);
+            Ok(Value::Bool(ok))
+        })
         .build()
 }
 
@@ -3464,3 +3591,34 @@ fn build_captured_class(base: ClassRef, scene: Rc<RefCell<SceneGraph>>) -> Class
 /// Ensures `SqString` stays accessible for any string helpers.
 #[allow(dead_code)]
 fn _keep_sq_string(_: SqString) {}
+
+fn texture_bounds(v: &Value) -> Value {
+    let raw = raw_image(v).unwrap_or_default();
+    let tbl = Table::new_ref();
+    for (name, value) in [
+        ("left", 0),
+        ("top", 0),
+        ("width", raw.width),
+        ("height", raw.height),
+        ("right", raw.width),
+        ("bottom", raw.height),
+    ] {
+        tbl.borrow_mut().insert_str(name, Value::Int(value));
+    }
+    Value::Table(tbl)
+}
+
+#[test]
+fn thumbnail_retains_rgb_and_rejects_short_frames() {
+    let mut raw = RawImageState {
+        width: 2,
+        height: 1,
+        ..Default::default()
+    };
+    assert!(raw.as_texture([0., 0.]).is_none());
+    assert!(!raw.resize_from(&[0; 7], 2, 1, 4));
+    assert!(raw.resize_from(&[9, 21, 37, 255, 85, 92, 127, 0], 2, 1, 4));
+    assert_eq!(&*raw.rgb, &[9, 21, 37, 85, 92, 127]);
+    let tex = raw.as_texture([1., 0.]).unwrap();
+    assert_eq!(&*tex.rgba, &[9, 21, 37, 255, 85, 92, 127, 255]);
+}

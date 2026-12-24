@@ -141,6 +141,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     pipelines: PipelineSet,
     buffers: DynamicMeshBuffers,
+    external: Vec<(std::sync::Weak<[u8]>, crate::texture::GpuTexture)>,
     textures: GpuTextureCache,
     text: TextRenderer,
     frame_counter: u64,
@@ -199,6 +200,7 @@ impl Renderer {
             vertices: Vec::with_capacity(4096),
             indices: Vec::with_capacity(12288),
             batches: Vec::with_capacity(256),
+            external: Vec::new(),
             motion_draw_list: DrawList::with_capacity(4096, 12288, 256),
             text_quads: Vec::with_capacity(512),
             children_map: HashMap::with_capacity(128),
@@ -424,7 +426,7 @@ impl Renderer {
         self.indices.clear();
         self.batches.clear();
 
-        self.build_scene_batches(scene, vfs, virtual_w, virtual_h);
+        self.build_scene_batches(scene, vfs, virtual_w, virtual_h, None);
         self.submit_batches(target_view, surface_w, surface_h, virtual_w, virtual_h)
     }
 
@@ -463,7 +465,7 @@ impl Renderer {
         self.vertices.clear();
         self.indices.clear();
         self.batches.clear();
-        self.build_scene_batches(scene, vfs, virtual_w, virtual_h);
+        self.build_scene_batches(scene, vfs, virtual_w, virtual_h, None);
 
         self.submit_and_readback_offscreen(width, height, virtual_w, virtual_h, out_rgba)
     }
@@ -503,7 +505,7 @@ impl Renderer {
         self.vertices.clear();
         self.indices.clear();
         self.batches.clear();
-        self.build_scene_batches(scene, vfs, virtual_w, virtual_h);
+        self.build_scene_batches(scene, vfs, virtual_w, virtual_h, None);
 
         self.submit_offscreen_gpu_only(width, height, virtual_w, virtual_h)
     }
@@ -657,6 +659,7 @@ impl Renderer {
 
         let mut stencil_gen = 0u32;
         self.emit_draw_list_commands(
+            None,
             atlas_key,
             draw_list,
             world,
@@ -667,12 +670,41 @@ impl Renderer {
         );
     }
 
+    /// Capture only the requested screen. Panels belonging to the menu screen
+    /// must not contaminate the save image of the underlying scene.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_screens(&mut self, scene: &mut SceneGraph, vfs: &mut Vfs) -> Result<()> {
+        if !scene.needs_capture() {
+            return Ok(());
+        }
+        let (w, h) = (scene.width, scene.height);
+        if w == 0 || h == 0 {
+            return Err(RenderError::InvalidDimensions("empty capture"));
+        }
+        for (root, slot) in scene.take_captures() {
+            if std::rc::Rc::strong_count(&slot) == 1 {
+                continue;
+            }
+            self.ensure_offscreen_target(w, h);
+            self.frame_counter += 1;
+            self.vertices.clear();
+            self.indices.clear();
+            self.batches.clear();
+            self.build_scene_batches(scene, vfs, w as f32, h as f32, root);
+            let mut pixels = Vec::new();
+            self.submit_and_readback_offscreen(w, h, w as f32, h as f32, &mut pixels)?;
+            let _ = slot.set(std::sync::Arc::new(pixels));
+        }
+        Ok(())
+    }
+
     fn build_scene_batches(
         &mut self,
         scene: &SceneGraph,
         vfs: &mut Vfs,
         virtual_w: f32,
         virtual_h: f32,
+        root: Option<u64>,
     ) {
         // Clear inner vecs while keeping allocated capacities in `children_map`.
         for list in self.children_map.values_mut() {
@@ -766,7 +798,7 @@ impl Renderer {
             clip: None,
         };
         let mut stencil_gen = 0u32;
-        self.walk_children(None, root_world, scene, vfs, &mut stencil_gen, 0);
+        self.walk_children(root, root_world, scene, vfs, &mut stencil_gen, 0);
     }
 
     fn walk_children(
@@ -1290,6 +1322,7 @@ impl Renderer {
             let eff_opa = (world.opacity * normalize_opacity(node.opacity)).clamp(0.0, 1.0);
             if eff_opa > 0.0 {
                 self.emit_draw_list_commands(
+                    Some(&node.alternate_textures),
                     &node.resource_path,
                     &draw_list,
                     world,
@@ -1316,7 +1349,8 @@ impl Renderer {
         let mut draw_list = std::mem::take(&mut self.motion_draw_list);
         let evaluated = evaluate_emote_draw_list(node, [0.0, 0.0], &mut draw_list);
         if evaluated && !draw_list.is_empty() {
-            let em_tint = unpack_argb_opaque_default(node.color, normalize_opacity(node.opacity));
+            // M2LIB Emote.setColor uses RRGGBBAA. The high byte is red, not alpha.
+            let em_tint = emote_tint(node.color, node.opacity);
             let eff_opa = (world.opacity * em_tint[3]).clamp(0.0, 1.0);
             let tint = [
                 world.color[0] * em_tint[0],
@@ -1325,6 +1359,7 @@ impl Renderer {
             ];
             if eff_opa > 0.0 {
                 self.emit_draw_list_commands(
+                    None,
                     &node.resource_path,
                     &draw_list,
                     world,
@@ -1341,6 +1376,7 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     fn emit_draw_list_commands(
         &mut self,
+        external: Option<&std::collections::BTreeMap<String, m2_motion::AlternateTexture>>,
         resource_path: &str,
         draw_list: &DrawList,
         world: WorldState,
@@ -1363,12 +1399,38 @@ impl Renderer {
         };
 
         // Snapshot small atlas table (typically 1-8 entries) to release borrow on `self.textures`.
-        let atlas_refs: Vec<(u64, TextureSwizzle, wgpu::BindGroup)> = cached
+        let mut atlas_refs: Vec<(u64, TextureSwizzle, wgpu::BindGroup)> = cached
             .atlases
             .iter()
             .map(|a| (a.id, a.swizzle, a.bind_group.clone()))
             .collect();
 
+        self.external.retain(|(key, _)| key.strong_count() > 0);
+        if let Some(images) = external {
+            for image in images.values() {
+                let weak = std::sync::Arc::downgrade(&image.rgba);
+                let idx = self
+                    .external
+                    .iter()
+                    .position(|(k, _)| k.ptr_eq(&weak))
+                    .unwrap_or_else(|| {
+                        let tex = crate::texture::create_rgba8_texture(
+                            &self.device,
+                            &self.queue,
+                            &self.pipelines.sprite_bgl,
+                            &self.pipelines.sampler_linear,
+                            "alternate texture",
+                            image.width,
+                            image.height,
+                            &image.rgba,
+                        );
+                        self.external.push((weak, tex));
+                        self.external.len() - 1
+                    });
+                let t = &self.external[idx].1;
+                atlas_refs.push((t.id, t.swizzle, t.bind_group.clone()));
+            }
+        }
         #[derive(Copy, Clone, PartialEq, Eq)]
         enum StencilScope {
             WriteMaskOnly,
@@ -2154,4 +2216,23 @@ fn intersect_opt_rects(a: Option<[f32; 4]>, b: Option<[f32; 4]>) -> Option<[f32;
             Some([l, t, (r - l).max(0.0), (bot - t).max(0.0)])
         }
     }
+}
+
+fn emote_tint(color: u32, opacity: f32) -> [f32; 4] {
+    // The same 2x RGB multiplier used by motion layers. Alpha remains unorm.
+    let mut tint = unpack_m2_rgba(color, normalize_opacity(opacity));
+    for channel in &mut tint[..3] {
+        *channel *= 255.0 / 128.0;
+    }
+    tint
+}
+
+#[test]
+fn emote_rgb_does_not_control_alpha() {
+    assert_eq!(emote_tint(0x808080ff, 255.), [1.; 4]);
+    let t = emote_tint(0x747477ff, 255.);
+    assert_eq!(t[3], 1.);
+    assert!((t[0] - 116. / 128.).abs() < 1e-6);
+    assert!((t[2] - 119. / 128.).abs() < 1e-6);
+    assert_eq!(emote_tint(0x80808000, 255.)[3], 0.);
 }

@@ -18,6 +18,16 @@
 //! `advance` + `evaluate` calls perform **zero heap allocations**.
 
 use core::f32::consts::PI;
+
+/// Script-supplied replacement for a motion object layer, keyed by its authored UID.
+#[derive(Debug, Clone)]
+pub struct AlternateTexture {
+    pub width: u32,
+    pub height: u32,
+    pub origin: [f32; 2],
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
 use std::collections::{BTreeMap, HashMap};
 
 use crate::draw::{BlendMode, DrawList, MaskOp, Rect2D, Vertex2D};
@@ -355,6 +365,8 @@ pub struct ChildMotionOverride {
     pub motion_override: Option<(String, String)>,
     /// Optional explicit frame override when the script explicitly stepped or played the child.
     pub frame_override: Option<f32>,
+    /// Clock since the nested selector changed, independent of its parent's clip.
+    pub selector_age: Option<f32>,
     /// Child visibility (defaults to `true`).
     pub visible: bool,
     /// Child opacity multiplier in `[0.0, 1.0]` (defaults to `1.0`).
@@ -368,6 +380,7 @@ impl Default for ChildMotionOverride {
         Self {
             motion_override: None,
             frame_override: None,
+            selector_age: None,
             visible: true,
             opacity: 1.0,
             variables: BTreeMap::new(),
@@ -397,6 +410,7 @@ pub struct MotionPlayer<'a> {
     // True once any `"layer::var"` scoped key has been inserted into `variables`.
     has_scoped_variables: bool,
     // Optional borrowed map of nested child motion overrides keyed by `LayerDef::label` (zero copy).
+    pub alternate_textures: Option<&'a BTreeMap<String, AlternateTexture>>,
     child_overrides: Option<&'a BTreeMap<String, ChildMotionOverride>>,
     // Active nested `LayerType::Motion` label stack during `eval_motion_recursive` (zero alloc).
     active_child_stack: [Option<&'a str>; MAX_NESTED_DEPTH],
@@ -449,6 +463,7 @@ impl<'a> MotionPlayer<'a> {
             root_offset: [0.0, 0.0],
             variables: HashMap::new(),
             has_scoped_variables: false,
+            alternate_textures: None,
             child_overrides: None,
             active_child_stack: [None; MAX_NESTED_DEPTH],
             active_child_depth: 0,
@@ -2060,6 +2075,48 @@ impl<'a> MotionPlayer<'a> {
         }
         let layer = &layers[i];
 
+        // External images use the same transforms, clip and stencil as atlas icons.
+        if mode != EvalMode::AnchorsOnly
+            && layer.layer_type == LayerType::Obj
+            && let Some(uid) = &layer.uid
+            && let Some(textures) = self.alternate_textures
+            && let Some(tex) = textures.get(uid)
+        {
+            let index = textures.keys().take_while(|k| *k != uid).count();
+            let icon = crate::model::IconDef {
+                atlas_index: (self.data.atlases.len() + index) as u32,
+                left: 0.,
+                top: 0.,
+                width: tex.width as f32,
+                height: tex.height as f32,
+                origin_x: tex.origin[0],
+                origin_y: tex.origin[1],
+                resolution: 1.,
+                attr: 0,
+                mesh: None,
+            };
+            self.eval_pool[eval_base + i].bounds = emit_icon_geometry(
+                self.data,
+                &icon,
+                tex.width,
+                tex.height,
+                layer,
+                &slot.sample,
+                st.mat,
+                st.pos,
+                st.opacity,
+                st.color_tint,
+                st.color_mul,
+                st.color_add,
+                effective_mask_op,
+                st.clip_rect,
+                &self.ffd_pool,
+                &slot.ffd_indices[..slot.ffd_count as usize],
+                draw_list,
+            );
+            return;
+        }
+
         if mode != EvalMode::AnchorsOnly
             && layer.layer_type == LayerType::Obj
             && let Some(icon_idx) = slot.sample.icon_idx
@@ -2119,6 +2176,10 @@ impl<'a> MotionPlayer<'a> {
                 child_ov.and_then(|ov| ov.frame_override)
             {
                 explicit_frame
+            } else if child_mdef.parameterize.is_some()
+                && let Some(age) = child_ov.and_then(|ov| ov.selector_age)
+            {
+                age + slot.sample.nested_time_offset
             } else if parent_is_param || layer.parameterize.is_some() {
                 clock_time + slot.sample.nested_time_offset
             } else {

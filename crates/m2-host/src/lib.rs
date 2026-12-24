@@ -250,6 +250,7 @@ impl Host {
             sc.advance_frame(1.0, FRAME_MS_60HZ);
         }
         Scheduler::step(&self.scheduler, &mut self.vm, &self.vfs, 1)?;
+        self.vm.drain_finalizers()?;
         self.dispatch_raw_tex_on_process();
         Ok(self.scene.borrow().snapshot())
     }

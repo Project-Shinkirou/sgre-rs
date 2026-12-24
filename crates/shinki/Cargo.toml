@@ -1,0 +1,19 @@
+[package]
+name = "shinki-kaleido"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "shinki_emu_kaleido"
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow.workspace = true
+m2-host = { path = "../m2-host" }
+m2-render = { path = "../m2-render" }
+pollster = "0.4"
+shinki-emu-abi = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "e1de471b7ae6c54a6c1e7fe1b9f1f27cec92d922" }
+shinki-emu-sdk = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "e1de471b7ae6c54a6c1e7fe1b9f1f27cec92d922", default-features = false, features = ["runtime"] }
+sgre-app = { path = "../sgre-app" }

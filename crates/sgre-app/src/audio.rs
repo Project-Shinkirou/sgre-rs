@@ -18,6 +18,23 @@ pub struct AudioBridge {
 }
 
 impl AudioBridge {
+    /// Mix through a host-owned clock and sink without opening a system device.
+    pub fn for_host() -> (Self, AudioRenderer) {
+        let (controller, renderer) = AudioEngine::create(MixerConfig {
+            sample_rate: DEFAULT_SAMPLE_RATE,
+            ..MixerConfig::default()
+        })
+        .expect("valid default sample rate");
+        (
+            Self {
+                controller,
+                _stream: None,
+                active_handles: HashMap::new(),
+            },
+            renderer,
+        )
+    }
+
     /// Initializes `m2-audio` and opens a non-blocking 48 kHz stereo `cpal` output stream.
     ///
     /// If no OS audio device is available (e.g. headless CI), keeps the `AudioController` alive

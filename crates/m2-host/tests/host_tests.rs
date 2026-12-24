@@ -1408,13 +1408,9 @@ mod sgre_real {
             sq_exceptions.is_empty(),
             "unexpected Squirrel exceptions during boot/prologue: {sq_exceptions:?}"
         );
-        let fatal_errors: Vec<&String> = errors
-            .iter()
-            .filter(|e| !e.contains("tips.nut:1533"))
-            .collect();
         assert!(
-            fatal_errors.is_empty(),
-            "unexpected Squirrel thread errors during boot: {fatal_errors:?}"
+            errors.is_empty(),
+            "unexpected Squirrel thread errors during boot: {errors:?}"
         );
     }
 

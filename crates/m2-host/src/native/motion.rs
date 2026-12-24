@@ -777,6 +777,7 @@ fn new_motion_node(init: MotionNodeInit) -> MotionNode {
         variables: BTreeMap::new(),
         layer_names: init.layer_names,
         layer_overrides: BTreeMap::new(),
+        alternate_textures: BTreeMap::new(),
         child_overrides: BTreeMap::new(),
         parent_motion_id: None,
         parent_layer_name: None,
@@ -3021,9 +3022,55 @@ fn build_motion_class(
                 true,
             )))
         })
-        .method("registerAlternateTexture", |_, _| Ok(Value::Null))
-        .method("unregisterAlternateTexture", |_, _| Ok(Value::Null))
-        .method("releaseAllAlternateTextures", |_, _| Ok(Value::Null))
+        .method("registerAlternateTexture", {
+            let sc = s();
+            move |vm, args| {
+                if let (Some(id), Some(uid), Some(raw)) = (
+                    motion_id(args.this(vm)),
+                    args.get_or_null(vm, 0).as_str(),
+                    super::graphics::raw_image(args.get_or_null(vm, 1)),
+                ) {
+                    let origin = args.get_or_null(vm, 3).as_table();
+                    let component = |key: &str| {
+                        origin
+                            .and_then(|t| t.borrow().raw_get_str(key))
+                            .and_then(|v| v.to_numeric_f32())
+                            .unwrap_or_default()
+                    };
+                    if let Some(node) = sc.borrow_mut().motions.get_mut(&id) {
+                        if let Some(image) = raw.as_texture([component("x"), component("y")]) {
+                            node.alternate_textures.insert(uid.to_owned(), image);
+                        } else {
+                            node.alternate_textures.remove(uid);
+                        }
+                    }
+                }
+                Ok(Value::Null)
+            }
+        })
+        .method("unregisterAlternateTexture", {
+            let sc = s();
+            move |vm, args| {
+                if let (Some(id), Some(uid)) =
+                    (motion_id(args.this(vm)), args.get_or_null(vm, 0).as_str())
+                    && let Some(node) = sc.borrow_mut().motions.get_mut(&id)
+                {
+                    node.alternate_textures.remove(uid);
+                }
+                Ok(Value::Null)
+            }
+        })
+        .method("releaseAllAlternateTextures", {
+            let sc = s();
+            move |vm, args| {
+                if let Some(id) = motion_id(args.this(vm))
+                    && let Some(node) = sc.borrow_mut().motions.get_mut(&id)
+                {
+                    node.alternate_textures.clear();
+                }
+                Ok(Value::Null)
+            }
+        })
         .method("setDefaultMultiThread", |_, _| Ok(Value::Null))
         .method("getDefaultMultiThread", |_, _| Ok(Value::Bool(false)))
         .method("getAllocedMemorySize", |_, _| Ok(Value::Int(0)))
@@ -3101,7 +3148,7 @@ fn build_emote_class(scene: Rc<RefCell<SceneGraph>>, vfs: Rc<RefCell<Vfs>>) -> C
                         rot: 0.0,
                         speed: 1.0,
                         opacity: 1.0,
-                        color: 0xFFFF_FFFF,
+                        color: 0x8080_80FF,
                         mirror: false,
                         lip_sync_level: lip_sync,
                         active_timelines: Vec::new(),

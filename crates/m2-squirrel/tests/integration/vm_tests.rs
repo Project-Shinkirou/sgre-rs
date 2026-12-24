@@ -1253,11 +1253,16 @@ fn stdlib_format_string_array_math_and_bindenv() {
     let env_tbl = Table::new_ref();
     env_tbl.borrow_mut().insert_str("k", Value::Int(555));
     let bound = vm
-        .call_method(&cl, "bindenv", &[Value::Table(env_tbl)])
+        .call_method(&cl, "bindenv", &[Value::Table(env_tbl.clone())])
         .unwrap();
     let call_args = Value::Array(Rc::new(RefCell::new(vec![Value::Null])));
     let out = vm.call_method(&bound, "acall", &[call_args]).unwrap();
     assert_eq!(out.as_int(), Some(555));
+    drop(env_tbl);
+    assert!(matches!(
+        vm.call_method(&bound, "getenv", &[]).unwrap(),
+        Value::Null
+    ));
 }
 
 #[test]
@@ -1356,4 +1361,61 @@ fn sgre_regressions_exist_metamethod_thread_state_and_regexp() {
         .unwrap();
     let caps_arr = caps.as_array().expect("capture array").borrow();
     assert_eq!(caps_arr.len(), 3);
+}
+
+#[test]
+fn dmove_second_source_can_be_first_destination() {
+    let mut b = ProtoBuilder::new("overlap").stack(4);
+    b.emit(Opcode::LoadInt, 1, 42, 0, 0);
+    b.emit(Opcode::LoadInt, 2, 0, 0, 0);
+    b.emit(Opcode::DMove, 2, 1, 3, 2);
+    b.emit(Opcode::Return, 1, 3, 0, 0);
+    assert_eq!(
+        Vm::new().run_proto(b.build()).unwrap().to_numeric_i32(),
+        Some(42)
+    );
+}
+
+#[test]
+fn bound_callback_does_not_retain_owner() {
+    let vm = Vm::new();
+    let obj = Value::Table(m2_squirrel::Table::new_ref());
+    let weak = obj.make_weakref();
+    let code = ProtoBuilder::new("callback").stack(2).build();
+    let callback =
+        m2_squirrel::Closure::new_root(code, Some(vm.root_table())).bind_env(obj.clone());
+    drop(obj);
+    assert!(matches!(weak.real_val(), Value::Null));
+    drop(callback);
+}
+
+#[test]
+fn script_destructor_runs_once_after_last_owner_releases() {
+    let mut vm = Vm::new();
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let counter = calls.clone();
+    vm.register_fn("onReleased", move |_, _| {
+        counter.set(counter.get() + 1);
+        Ok(Value::Null)
+    });
+    let mut code = ProtoBuilder::new("destructor").stack(5);
+    let notify = code.lit_str("onReleased");
+    code.emit(Opcode::LoadRootTable, 1, 0, 0, 0);
+    code.emit(Opcode::PrepCallK, 2, notify, 1, 3);
+    code.emit(Opcode::Call, 0xff, 2, 3, 1);
+    code.emit(Opcode::Return, 0xff, 0, 0, 0);
+    let mut class = m2_squirrel::SqClass::new(Value::Null);
+    let callback = m2_squirrel::Closure::new_root(code.build(), Some(vm.root_table()));
+    class
+        .new_slot(Value::string("destructor"), Value::Closure(callback), false)
+        .unwrap();
+    let owner = vm
+        .call_value(&Value::Class(class.into_ref()), Value::Null, &[])
+        .unwrap();
+    vm.drain_finalizers().unwrap();
+    assert_eq!(calls.get(), 0);
+    drop(owner);
+    vm.drain_finalizers().unwrap();
+    vm.drain_finalizers().unwrap();
+    assert_eq!(calls.get(), 1);
 }

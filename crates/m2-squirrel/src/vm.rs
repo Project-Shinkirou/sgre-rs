@@ -127,6 +127,7 @@ type PrintHandler = Box<dyn FnMut(&str)>;
 
 /// Pure-Rust Squirrel 2.2.4 virtual machine.
 pub struct Vm {
+    finalizers: std::collections::VecDeque<crate::object::InstanceRef>,
     root_table: TableRef,
     const_table: TableRef,
     delegates: DefaultDelegates,
@@ -158,6 +159,7 @@ impl Vm {
         Self {
             root_table,
             const_table,
+            finalizers: Default::default(),
             delegates: DefaultDelegates::new(),
             // Preallocate reusable operand and call stacks to avoid allocations in hot loops.
             stack: Vec::with_capacity(256),
@@ -192,6 +194,9 @@ impl Vm {
         // Also clear any leftover error value from a previous thread before entering this thread.
         self.last_error_value = None;
         let res = f(self);
+        // Dead registers in a suspended coroutine must not retain objects.
+        let live = self.frames.iter().map(|f| f.top).max().unwrap_or_default();
+        self.stack.truncate(live);
         self.last_error_value = None;
         self.swap_thread_state(state);
         res
@@ -542,6 +547,25 @@ impl Vm {
             t.insert_str("locals", Value::Table(locals));
         }
         Some(tbl)
+    }
+
+    /// Run script finalizers at a safe point between cooperative turns.
+    pub fn drain_finalizers(&mut self) -> Result<(), VmError> {
+        // Only inspect this batch. New objects wait until the next turn.
+        for _ in 0..self.finalizers.len() {
+            let Some(instance) = self.finalizers.pop_front() else {
+                break;
+            };
+            if Rc::strong_count(&instance) > 1 {
+                self.finalizers.push_back(instance);
+                continue;
+            }
+            let callback = instance.borrow().class.borrow().get_str("destructor");
+            if let Some(f) = callback {
+                self.call_value(&f, Value::Instance(instance), &[])?;
+            }
+        }
+        Ok(())
     }
 
     /// Captures the current call stack starting at `from_frame` (most recent frame first).
@@ -1286,6 +1310,9 @@ impl Vm {
             Value::Class(cls) => {
                 let inst = SqClass::create_instance(cls);
                 let inst_val = Value::Instance(Rc::clone(&inst));
+                if matches!(cls.borrow().get_str("destructor"), Some(Value::Closure(_))) {
+                    self.finalizers.push_back(inst.clone());
+                }
                 let ctor = cls.borrow().get_str("constructor");
                 if let Some(ctor_val) = ctor {
                     if let Value::Closure(closure) = ctor_val {
@@ -1646,8 +1673,10 @@ impl Vm {
 
             Opcode::DMove => {
                 let v1 = self.stack[base + ins.arg1 as usize].clone();
-                let v2 = self.stack[base + usize::from(ins.arg3)].clone();
+                // DMOVE fuses consecutive MOVE instructions. The second source may
+                // alias the first destination (for example when passing an assignment).
                 self.stack[base + usize::from(ins.arg0)] = v1;
+                let v2 = self.stack[base + usize::from(ins.arg3)].clone();
                 self.stack[base + usize::from(ins.arg2)] = v2;
             }
 
@@ -1962,6 +1991,7 @@ impl Vm {
                 }
 
                 // Fallback for native closures, classes, generators, or framed tailcalls.
+
                 let frame = self
                     .frames
                     .pop()

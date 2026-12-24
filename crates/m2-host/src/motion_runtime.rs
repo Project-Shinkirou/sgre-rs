@@ -159,6 +159,16 @@ pub fn build_motion_player<'a>(
         return None;
     }
     let motion_name = node.motion.as_str();
+    // A completed exit animation reaches the authored empty sentinel. Holding the
+    // previous frame here leaves the outgoing panel interactive and visible.
+    if !node.playing
+        && node.loop_time < 0.0
+        && node.last_time > 0.
+        && node.tick_count >= node.last_time
+        && (motion_name == "hide" || motion_name.ends_with("_hide"))
+    {
+        return None;
+    }
     if player.play(motion_name, PlayFlags::FORCE).is_err() {
         return None;
     }
@@ -184,6 +194,9 @@ pub fn build_motion_player<'a>(
 
     for (k, &v) in &node.variables {
         player.set_variable(k, v);
+    }
+    if !node.alternate_textures.is_empty() {
+        player.alternate_textures = Some(&node.alternate_textures);
     }
     if !node.child_overrides.is_empty() {
         player.set_child_overrides(&node.child_overrides);

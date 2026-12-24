@@ -116,7 +116,7 @@ impl TextBoxState {
 /// Ensures at least one real font from `font/` (preferring `font_name`, falling back to
 /// `font/textfont24.psb` or `font/textfont12.psb`) is registered in [`SceneGraph::font_registry`].
 fn ensure_font_loaded(sg: &mut SceneGraph, vfs: &Rc<RefCell<Vfs>>, requested: &str) {
-    if !requested.is_empty() && sg.font_registry.raw_bytes(requested).is_some() {
+    if !requested.is_empty() && sg.font_registry.contains_exact(requested) {
         return;
     }
     let candidates: Vec<String> = if requested.is_empty() {
@@ -137,7 +137,7 @@ fn ensure_font_loaded(sg: &mut SceneGraph, vfs: &Rc<RefCell<Vfs>>, requested: &s
     };
     let mut vf = vfs.borrow_mut();
     for path in candidates {
-        if sg.font_registry.raw_bytes(&path).is_some() {
+        if sg.font_registry.contains_exact(&path) {
             return;
         }
         if let Ok(bytes) = vf.read_file(&path) {
@@ -153,6 +153,20 @@ fn ensure_font_loaded(sg: &mut SceneGraph, vfs: &Rc<RefCell<Vfs>>, requested: &s
     }
 }
 
+fn localized_font<'a>(language: &str, name: &'a str) -> &'a str {
+    // Bitmap dialogue fonts cover Japanese. Use the bundled localized face for
+    // both advance measurement and rendering, including mixed Latin runs.
+    match (language, name) {
+        ("zh-Hans" | "schinese", "font/textfont24.psb" | "font/textfont12.psb") => {
+            "font/sarasamonosc-semibold.ttf.m"
+        }
+        ("zh-Hant" | "tchinese", "font/textfont24.psb" | "font/textfont12.psb") => {
+            "font/sarasamonotc-semibold.ttf.m"
+        }
+        _ => name,
+    }
+}
+
 /// Re-lays out `tb.raw_text` using real font metrics from `sg.font_registry` and updates `TextNode`.
 fn relayout_text_node(
     sg: &mut SceneGraph,
@@ -160,15 +174,16 @@ fn relayout_text_node(
     tb: &TextBoxState,
     reset_reveal_to_zero: bool,
 ) -> String {
-    ensure_font_loaded(sg, vfs, &tb.font_name);
+    let font = localized_font(&sg.language, &tb.font_name);
+    ensure_font_loaded(sg, vfs, font);
     let eff_size = (tb.font_size * tb.font_scale_y).max(1.0);
-    let (_, base_lh) = sg.font_registry.font_cell_metrics(&tb.font_name, eff_size);
+    let (_, base_lh) = sg.font_registry.font_cell_metrics(font, eff_size);
     let line_height = (base_lh + tb.space_y).max(1.0);
     let layout = layout_m2_text(
         &sg.font_registry,
         &tb.raw_text,
         TextLayoutParams {
-            font_name: &tb.font_name,
+            font_name: font,
             font_size: eff_size,
             max_width: tb.width,
             line_height,
@@ -179,7 +194,7 @@ fn relayout_text_node(
     );
     let plain = layout.plain_text.clone();
     if let Some(node) = sg.text_nodes.get_mut(&tb.id) {
-        node.font_name = tb.font_name.clone();
+        node.font_name = font.to_owned();
         node.font_size = eff_size;
         node.color = tb.font_color as u32;
         node.line_height = line_height;
@@ -1212,7 +1227,7 @@ fn apply_style_table(
     }
 
     if let Some(node) = sg.text_nodes.get_mut(&tb.id) {
-        node.font_name = tb.font_name.clone();
+        node.font_name = localized_font(&sg.language, &tb.font_name).to_owned();
         node.font_size = (tb.font_size * tb.font_scale_y).max(1.0);
         node.color = tb.font_color as u32;
         node.letter_spacing = tb.space_x;
@@ -1775,8 +1790,9 @@ fn build_text_render_class(
                         }
                         _ => {}
                     }
+                    let font = localized_font(&sg.language, &tb.font_name).to_owned();
                     if let Some(n) = sg.text_nodes.get_mut(&tb.id) {
-                        n.font_name = tb.font_name.clone();
+                        n.font_name = font;
                         n.font_size = (tb.font_size * tb.font_scale_y).max(1.0);
                     }
                 });

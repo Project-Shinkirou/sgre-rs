@@ -232,6 +232,7 @@ impl TouchInputState {
             .or(pulse.pos);
 
         FrameInput {
+            function_keys: 0,
             keys: self.held_keys | pulse.keys,
             stick_x: 0.0,
             stick_y: 0.0,

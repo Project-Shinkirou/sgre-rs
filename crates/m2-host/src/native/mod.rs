@@ -334,7 +334,18 @@ fn register_platform_globals(vm: &mut Vm, scene: Rc<RefCell<SceneGraph>>, vfs: R
     vm.register_fn("setRecordType", |_, _| Ok(Value::Null));
     vm.register_fn("initInputPad", |_, _| Ok(Value::Null));
     vm.register_fn("initDLC", |_, _| Ok(Value::Null));
-    vm.register_fn("funcKeyPressed", |_, _| Ok(Value::Bool(false)));
+    let function_scene = scene.clone();
+    vm.register_fn("funcKeyPressed", move |vm, args| {
+        let mask = args
+            .get(vm, 0)
+            .and_then(Value::to_numeric_i32)
+            .unwrap_or(-1) as u32;
+        let sc = function_scene.borrow();
+        let input = &sc.input;
+        Ok(Value::Bool(
+            input.cur.function_keys & !input.prev_function_keys & mask != 0,
+        ))
+    });
     vm.register_fn("altEnterPressed", |_, _| Ok(Value::Bool(false)));
     vm.register_fn("showMemoryInfo", |_, _| Ok(Value::Null));
     vm.register_fn("debughook", |_, _| Ok(Value::Null));
@@ -681,14 +692,20 @@ fn register_system_class(vm: &mut Vm, scene: Rc<RefCell<SceneGraph>>, vfs: Rc<Re
             let tbl = Table::new_ref();
             {
                 let mut t = tbl.borrow_mut();
-                t.insert_str("sec", Value::Int(0));
-                t.insert_str("min", Value::Int(0));
-                t.insert_str("hour", Value::Int(12));
-                t.insert_str("mday", Value::Int(1));
-                t.insert_str("mon", Value::Int(1));
-                t.insert_str("year", Value::Int(2026));
-                t.insert_str("wday", Value::Int(4));
-                t.insert_str("yday", Value::Int(0));
+                let (year, mon, mday, hour, min, sec, wday, yday) =
+                    crate::scheduler::local_calendar();
+                for (k, v) in [
+                    ("year", year),
+                    ("mon", mon),
+                    ("mday", mday),
+                    ("hour", hour),
+                    ("min", min),
+                    ("sec", sec),
+                    ("wday", wday),
+                    ("yday", yday),
+                ] {
+                    t.insert_str(k, Value::Int(v));
+                }
             }
             Ok(Value::Table(tbl))
         })

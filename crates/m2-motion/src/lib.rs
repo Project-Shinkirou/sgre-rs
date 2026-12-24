@@ -45,5 +45,6 @@ pub use model::{
     normalize_emote_label,
 };
 pub use player::{
-    ChildMotionOverride, MotionLayerGetter, MotionLayerSetter, MotionPlayer, PlayFlags,
+    AlternateTexture, ChildMotionOverride, MotionLayerGetter, MotionLayerSetter, MotionPlayer,
+    PlayFlags,
 };

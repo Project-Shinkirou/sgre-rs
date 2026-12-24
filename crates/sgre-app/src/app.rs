@@ -200,6 +200,12 @@ impl InteractiveState {
             return false;
         }
 
+        if let Err(e) = self.renderer.capture_screens(
+            &mut self.host.scene().borrow_mut(),
+            &mut self.host.vfs().borrow_mut(),
+        ) {
+            tracing::warn!("screen capture failed: {e}");
+        }
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {

@@ -256,6 +256,7 @@ impl WebInputState {
         }
 
         FrameInput {
+            function_keys: 0,
             keys,
             stick_x: self.stick_x,
             stick_y: self.stick_y,

@@ -316,7 +316,7 @@ impl Table {
 /// closure creation time and remain immutable, so `Closure` requires no `RefCell`.
 pub struct Closure {
     pub proto: Rc<FunctionProto>,
-    /// Optional bound environment set via `closure.bindenv(env)` (stored as `WeakRef` or strong value).
+    /// Optional bound environment set via `closure.bindenv(env)` (non-owning reference).
     pub env: Option<Value>,
     /// Captured free variables (`otLOCAL`, `otSYMBOL`, `otOUTER`).
     pub outer_values: Box<[Value]>,
@@ -342,7 +342,7 @@ impl Closure {
     pub fn bind_env(&self, env: Value) -> ClosureRef {
         Rc::new(Self {
             proto: Rc::clone(&self.proto),
-            env: Some(env),
+            env: Some(env.make_weakref()),
             outer_values: self.outer_values.clone(),
             default_params: self.default_params.clone(),
             root: self.root.as_ref().map(Rc::clone),
@@ -372,7 +372,7 @@ impl NativeClosure {
         Rc::new(Self {
             name: self.name.share(),
             func: Rc::clone(&self.func),
-            env: Some(env),
+            env: Some(env.make_weakref()),
         })
     }
 }

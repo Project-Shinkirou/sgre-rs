@@ -3,12 +3,9 @@
 #![forbid(unsafe_code)]
 
 mod app;
-mod audio;
+use sgre_app::{audio, config, save_store, video};
 mod capture;
-mod config;
 mod input;
-mod save_store;
-mod video;
 
 use anyhow::Result;
 use tracing_subscriber::EnvFilter;

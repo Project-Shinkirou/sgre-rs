@@ -101,20 +101,23 @@ fn eval_tokens(
 }
 
 fn eval_template(vm: &mut Vm, src: &str, env: Option<Value>) -> Result<Value, VmError> {
-    // Handles `<?= expr ?>` substitutions if used.
+    // Interpolate once, leaving replacement strings literal.
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
-    while let Some(start) = rest.find("<?=") {
+    while let Some((start, prefix, suffix)) = [("<?=", "?>"), ("${", "}")]
+        .into_iter()
+        .filter_map(|(a, b)| rest.find(a).map(|n| (n, a, b)))
+        .min_by_key(|item| item.0)
+    {
         out.push_str(&rest[..start]);
-        let after = &rest[start + 3..];
-        let Some(end) = after.find("?>") else {
-            out.push_str(&rest[start..]);
-            return Ok(Value::String(SqString::from_string(out)));
+        let after = &rest[start + prefix.len()..];
+        let Some(end) = after.find(suffix) else {
+            rest = &rest[start..];
+            break;
         };
-        let expr = &after[..end];
-        let val = eval_squirrel_expr(vm, expr, env.clone())?;
+        let val = eval_squirrel_expr(vm, &after[..end], env.clone())?;
         out.push_str(&vm.value_to_string(&val)?);
-        rest = &after[end + 2..];
+        rest = &after[end + suffix.len()..];
     }
     out.push_str(rest);
     Ok(Value::String(SqString::from_string(out)))
@@ -509,7 +512,78 @@ impl<'a> ExprParser<'a> {
         self.parse_stmt()
     }
 
+    // Embedded panel factories use counted loops to build button arrays.
+    // Re-evaluate the condition and body in the same locals as the caller.
+    fn parse_for(&mut self) -> Result<Value, VmError> {
+        self.expect(&Tok::LParen)?;
+        let local = if self.peek() == Some(&Tok::Ident("local".into())) {
+            match self.tokens.get(self.pos + 1) {
+                Some(Tok::Ident(name)) => Some((name.clone(), self.locals.get(name).cloned())),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.parse_stmt()?;
+        self.expect(&Tok::Semi)?;
+        let condition = self.pos;
+        self.skip_expr()?;
+        self.expect(&Tok::Semi)?;
+        let update = self.pos;
+        self.skip_expr()?;
+        self.expect(&Tok::RParen)?;
+        let body = self.pos;
+        self.skip_stmt()?;
+        let end = self.pos;
+        let mut iterations = 0;
+        loop {
+            self.pos = condition;
+            if !self.parse_expr()?.is_truthy() {
+                break;
+            }
+            if iterations >= 65536 {
+                return Err(VmError::runtime("eval: loop budget exhausted"));
+            }
+            iterations += 1;
+            self.pos = body;
+            self.parse_block_or_stmt()?;
+            if self.returned.is_some() {
+                break;
+            }
+            self.pos = update;
+            if let [
+                Tok::Ident(name),
+                sign @ (Tok::Plus | Tok::Minus),
+                repeat,
+                Tok::RParen,
+                ..,
+            ] = &self.tokens[update..]
+                && sign == repeat
+            {
+                let Some(Value::Int(value)) = self.locals.get_mut(name) else {
+                    return Err(VmError::runtime("eval: invalid loop counter"));
+                };
+                *value = value.wrapping_add(if *sign == Tok::Plus { 1 } else { -1 });
+            } else {
+                self.parse_stmt_or_expr()?;
+                self.expect(&Tok::RParen)?;
+            }
+        }
+        if let Some((name, old)) = local {
+            if let Some(old) = old {
+                self.locals.insert(name, old);
+            } else {
+                self.locals.remove(&name);
+            }
+        }
+        self.pos = end;
+        Ok(Value::Null)
+    }
+
     fn parse_stmt(&mut self) -> Result<Value, VmError> {
+        if self.eat_ident("for") {
+            return self.parse_for();
+        }
         if self.peek() == Some(&Tok::LBrace) && !self.looks_like_table_literal() {
             return self.parse_block_or_stmt();
         }
@@ -895,6 +969,13 @@ impl<'a> ExprParser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<Value, VmError> {
+        // A call below a unary operator is not in tail position. Deferring it
+        // discards the operation, turning e.g. !hasData() into hasData().
+        if matches!(self.peek(), Some(Tok::Not | Tok::Minus))
+            || matches!(self.peek(), Some(Tok::Ident(name)) if name == "typeof")
+        {
+            self.tail_call_allowed = false;
+        }
         if self.eat(&Tok::Not) {
             let v = self.parse_unary()?;
             return Ok(Value::Bool(v.is_false()));
@@ -1189,5 +1270,43 @@ impl<'a> ExprParser<'a> {
             "eval: index '{}' does not exist",
             key.default_to_string()
         )))
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+    #[test]
+    fn negated_call_is_not_a_tail_call() {
+        let mut vm = Vm::new();
+        vm.register_fn("available", |_, _| Ok(Value::Bool(true)));
+        assert!(matches!(
+            eval_squirrel_expr_native(&mut vm, "return !available()", None).unwrap(),
+            Value::Bool(false)
+        ));
+    }
+
+    #[test]
+    fn template_substitutes_both_delimiters() {
+        let mut vm = Vm::new();
+        vm.set_global("label", Value::string("保存"));
+        assert_eq!(
+            eval_template(&mut vm, "${label} / <?= label ?>", None)
+                .unwrap()
+                .as_str(),
+            Some("保存 / 保存")
+        );
+    }
+
+    #[test]
+    fn panel_factory_counted_loop() {
+        let mut vm = Vm::new();
+        let result = eval_squirrel_expr(
+            &mut vm,
+            "local result=[]; for(local i=1;i<=3;i++){ result.append({id=i}); } return result;",
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.as_array().unwrap().borrow().len(), 3);
     }
 }

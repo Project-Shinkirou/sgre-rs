@@ -9,6 +9,7 @@ use winit::keyboard::{KeyCode, ModifiersState};
 #[derive(Debug, Default)]
 pub struct InputState {
     keys: u32,
+    function_keys: u32,
     mouse_x: f32,
     mouse_y: f32,
     mouse_buttons: u32,
@@ -34,6 +35,19 @@ impl InputState {
             return true;
         }
 
+        let function = match code {
+            KeyCode::F2 => 2,
+            KeyCode::F3 => 4,
+            KeyCode::F4 => 8,
+            KeyCode::F8 => 128,
+            KeyCode::Digit1 | KeyCode::F9 => 256,
+            _ => 0,
+        };
+        if pressed {
+            self.function_keys |= function
+        } else {
+            self.function_keys &= !function
+        }
         let bit = match code {
             KeyCode::Enter | KeyCode::KeyZ | KeyCode::Space => key::A,
             KeyCode::Escape | KeyCode::KeyX | KeyCode::Backspace => key::B,
@@ -101,6 +115,7 @@ impl InputState {
         self.mouse_wheel = 0.0;
         FrameInput {
             keys: self.keys,
+            function_keys: self.function_keys,
             stick_x: 0.0,
             stick_y: 0.0,
             rstick_x: 0.0,

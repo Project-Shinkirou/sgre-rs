@@ -671,7 +671,7 @@ impl Scheduler {
 
     fn resolve_callable(
         sched_rc: &Rc<RefCell<Self>>,
-        vm: &Vm,
+        vm: &mut Vm,
         vfs: &Rc<RefCell<Vfs>>,
         callable_or_path: &Value,
     ) -> Result<Value, VmError> {
@@ -692,6 +692,27 @@ impl Scheduler {
                     .insert(norm, Rc::clone(&loaded));
                 loaded
             };
+            // Retail SGRe declares its TipsUnlockWindow subclass even when the
+            // dialog library was not imported. Evaluate the library declarations in
+            // their own namespace and expose only the required base class.
+            if path.eq_ignore_ascii_case("script/tips.nut")
+                && vm.get_global("DialogWindow").is_none()
+                && proto
+                    .literals
+                    .iter()
+                    .any(|v| v.as_str() == Some("DialogWindow"))
+            {
+                let library =
+                    Self::resolve_callable(sched_rc, vm, vfs, &Value::string("script/debug.nut"))?;
+                let namespace = Table::new_ref();
+                namespace.borrow_mut().set_delegate(Some(vm.root_table()));
+                vm.call_value(&library, Value::Table(namespace.clone()), &[])?;
+                if let Some(class @ Value::Class(_)) =
+                    namespace.borrow().raw_get_str("DialogWindow")
+                {
+                    vm.set_global("DialogWindow", class);
+                }
+            }
             let closure = m2_squirrel::Closure::new_root(proto, Some(vm.root_table()));
             return Ok(Value::Closure(closure));
         }
@@ -1219,10 +1240,10 @@ fn thread_id_of(val: &Value) -> Result<ThreadId, VmError> {
         .ok_or_else(|| VmError::runtime("Thread userdata missing"))
 }
 
-/// Deterministic calendar time userdata backing M2LIB `Time` (`0x1402830f0`).
+/// Calendar time userdata backing M2LIB `Time` (`0x1402830f0`).
 #[derive(Debug, Clone, Copy)]
 struct TimeData {
-    /// Seconds since Unix epoch (deterministic default: 2026-01-01 12:00:00 UTC).
+    /// Seconds since Unix epoch.
     epoch_secs: i64,
     is_utc: bool,
 }
@@ -1230,36 +1251,36 @@ struct TimeData {
 impl Default for TimeData {
     fn default() -> Self {
         Self {
-            epoch_secs: 1_767_268_800,
+            epoch_secs: chrono::Utc::now().timestamp(),
             is_utc: false,
         }
     }
 }
 
+pub(crate) fn local_calendar() -> (i32, i32, i32, i32, i32, i32, i32, i32) {
+    TimeData::default().to_calendar()
+}
+
 impl TimeData {
     /// Converts `epoch_secs` to `(year, mon 1..=12, mday 1..=31, hour, min, sec, wday 0..=6, yday)`.
     fn to_calendar(self) -> (i32, i32, i32, i32, i32, i32, i32, i32) {
-        let secs = self.epoch_secs;
-        let days = secs.div_euclid(86_400);
-        let rem = secs.rem_euclid(86_400);
-        let hour = (rem / 3600) as i32;
-        let min = ((rem % 3600) / 60) as i32;
-        let sec = (rem % 60) as i32;
-        let wday = (days + 4).rem_euclid(7) as i32;
-
-        // Howard Hinnant civil-from-days algorithm (exact proleptic Gregorian).
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z.rem_euclid(146_097) as u32;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = (yoe as i64) + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = (doy - (153 * mp + 2) / 5 + 1) as i32;
-        let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as i32;
-        let year = (if m <= 2 { y + 1 } else { y }) as i32;
-        let yday = doy as i32;
-        (year, m, d, hour, min, sec, wday, yday)
+        use chrono::{Datelike, Timelike};
+        let utc = chrono::DateTime::from_timestamp(self.epoch_secs, 0).unwrap_or_default();
+        let dt = if self.is_utc {
+            utc.naive_utc()
+        } else {
+            utc.with_timezone(&chrono::Local).naive_local()
+        };
+        (
+            dt.year(),
+            dt.month() as i32,
+            dt.day() as i32,
+            dt.hour() as i32,
+            dt.minute() as i32,
+            dt.second() as i32,
+            dt.weekday().num_days_from_sunday() as i32,
+            dt.ordinal0() as i32,
+        )
     }
 
     fn from_calendar(
@@ -1281,6 +1302,18 @@ impl TimeData {
         let days = era * 146_097 + (doe as i64) - 719_468;
         let epoch_secs =
             days * 86_400 + i64::from(hour) * 3600 + i64::from(min) * 60 + i64::from(sec);
+        let epoch_secs = if is_utc {
+            epoch_secs
+        } else {
+            use chrono::TimeZone;
+            chrono::DateTime::from_timestamp(epoch_secs, 0)
+                .and_then(|utc| {
+                    chrono::Local
+                        .from_local_datetime(&utc.naive_utc())
+                        .earliest()
+                })
+                .map_or(epoch_secs, |local| local.timestamp())
+        };
         Self { epoch_secs, is_utc }
     }
 }
@@ -1351,7 +1384,7 @@ fn register_time_class(vm: &mut Vm) {
             let y = args
                 .get(vm, 0)
                 .and_then(Value::to_numeric_i32)
-                .unwrap_or(2026);
+                .unwrap_or_else(|| local_calendar().0);
             let mo = args.get(vm, 1).and_then(Value::to_numeric_i32).unwrap_or(1);
             let d = args.get(vm, 2).and_then(Value::to_numeric_i32).unwrap_or(1);
             let h = args.get(vm, 3).and_then(Value::to_numeric_i32).unwrap_or(0);
@@ -1366,7 +1399,7 @@ fn register_time_class(vm: &mut Vm) {
             let y = args
                 .get(vm, 0)
                 .and_then(Value::to_numeric_i32)
-                .unwrap_or(2026);
+                .unwrap_or_else(|| local_calendar().0);
             let mo = args.get(vm, 1).and_then(Value::to_numeric_i32).unwrap_or(1);
             let d = args.get(vm, 2).and_then(Value::to_numeric_i32).unwrap_or(1);
             let h = args.get(vm, 3).and_then(Value::to_numeric_i32).unwrap_or(0);
@@ -1482,4 +1515,18 @@ fn time_data(val: &Value) -> TimeData {
     val.as_instance()
         .and_then(|i| i.borrow().userdata_ref::<TimeData>().copied())
         .unwrap_or_default()
+}
+
+#[test]
+fn calendar_matches_current_clock_and_leap_day() {
+    let before = chrono::Utc::now().timestamp();
+    let date = TimeData::default();
+    assert!((before..=chrono::Utc::now().timestamp()).contains(&date.epoch_secs));
+    let leap = TimeData::from_calendar(2024, 2, 29, 12, 34, 56, true);
+    assert_eq!(leap.to_calendar(), (2024, 2, 29, 12, 34, 56, 4, 59));
+    let local = TimeData::from_calendar(2025, 11, 15, 12, 34, 56, false).to_calendar();
+    assert_eq!(
+        (local.0, local.1, local.2, local.3, local.4, local.5),
+        (2025, 11, 15, 12, 34, 56)
+    );
 }

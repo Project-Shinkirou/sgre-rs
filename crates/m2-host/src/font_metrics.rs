@@ -288,6 +288,11 @@ impl FontRegistry {
         true
     }
 
+    // A fallback match must never suppress loading the actual requested font.
+    pub(crate) fn contains_exact(&self, name: &str) -> bool {
+        self.fonts.contains_key(&normalize_font_key(name))
+    }
+
     /// Returns the number of cached fonts.
     #[inline]
     pub fn len(&self) -> usize {
@@ -671,7 +676,8 @@ fn parse_m2_segments(raw: &str, recognize_tag: bool) -> Vec<ParsedSegment> {
             i += 1;
             continue;
         }
-        if ch == '\n' {
+        let escaped_newline = recognize_tag && rest.starts_with(r"\n");
+        if ch == '\n' || escaped_newline {
             flush(&mut out, &mut cur, cur_color, cur_scale);
             out.push(ParsedSegment {
                 text: String::new(),
@@ -680,7 +686,24 @@ fn parse_m2_segments(raw: &str, recognize_tag: bool) -> Vec<ParsedSegment> {
                 font_scale: cur_scale,
                 is_newline: true,
             });
-            i += 1;
+            i += if escaped_newline { 2 } else { 1 };
+            continue;
+        }
+
+        if recognize_tag
+            && ch == '#'
+            && bytes.get(i + 7) == Some(&b';')
+            && bytes[i + 1..i + 7].iter().all(u8::is_ascii_hexdigit)
+        {
+            flush(&mut out, &mut cur, cur_color, cur_scale);
+            cur_color = parse_hex_color(&raw[i + 1..i + 7]);
+            i += 8;
+            continue;
+        }
+        if recognize_tag && rest.starts_with("%r") {
+            flush(&mut out, &mut cur, cur_color, cur_scale);
+            cur_color = None;
+            i += 2;
             continue;
         }
 
@@ -918,4 +941,15 @@ fn parse_sfnt_cmap(cmap: &[u8], ranges: &mut Vec<(u32, u32, i32)>, direct: &mut 
         }
         ranges.sort_by_key(|r| r.0);
     }
+}
+
+#[test]
+fn localized_inline_tags_do_not_consume_glyphs() {
+    let runs = parse_m2_segments(r"前#ff8800;中%r\n后", true);
+    assert_eq!(runs[0].text, "前");
+    assert_eq!(runs[1].text, "中");
+    assert_eq!(runs[1].color, Some(0xffff8800));
+    assert!(runs[2].is_newline);
+    assert_eq!(runs[3].text, "后");
+    assert_eq!(runs[3].color, None);
 }

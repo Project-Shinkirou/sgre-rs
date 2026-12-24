@@ -57,6 +57,8 @@ pub mod key {
 pub struct FrameInput {
     /// Held digital key bitmask using [`key`] constants.
     pub keys: u32,
+    /// F1 through F12, separate from controller buttons.
+    pub function_keys: u32,
     /// Left analog stick X in `-1.0..=1.0`.
     pub stick_x: f32,
     /// Left analog stick Y in `-1.0..=1.0`.
@@ -82,6 +84,7 @@ pub struct FrameInput {
 pub struct InputRuntime {
     pub cur: FrameInput,
     pub prev_keys: u32,
+    pub prev_function_keys: u32,
     pub prev_mouse_buttons: u32,
     pub prev_mouse_x: f32,
     pub prev_mouse_y: f32,
@@ -108,6 +111,7 @@ impl InputRuntime {
 
     /// Advances input state with a new frame snapshot, updating rising/falling edges.
     pub fn update(&mut self, next: FrameInput) {
+        self.prev_function_keys = self.cur.function_keys;
         self.prev_keys = self.cur.keys;
         self.prev_mouse_buttons = self.cur.mouse_buttons;
         self.prev_mouse_x = self.cur.mouse_x;
@@ -303,6 +307,7 @@ pub struct MotionNode {
     /// Live state of nested child proxy motions obtained via `MotionLayerGetter::getMotion()`,
     /// keyed by the parent layer label (`"newgame"`, `"continue"`, etc.) so `m2-motion` evaluates
     /// live child variables, clip overrides, and visibility with zero allocations.
+    pub alternate_textures: BTreeMap<String, m2_motion::AlternateTexture>,
     pub child_overrides: BTreeMap<String, ChildMotionOverride>,
     /// When this node is a nested child proxy returned by `MotionLayerGetter::getMotion()`,
     /// holds the owning parent [`MotionNode::id`] so renderers avoid drawing it a second time at
@@ -634,8 +639,12 @@ pub struct SceneSnapshot {
     pub exit_requested: bool,
 }
 
-/// Mutable headless runtime state mutated by all M2LIB native classes.
+/// A single frame shared by captures of the same screen in the same turn.
+pub type CaptureFrame = std::rc::Rc<std::cell::OnceCell<std::sync::Arc<Vec<u8>>>>;
+
+/// Runtime state mutated by M2LIB native classes.
 pub struct SceneGraph {
+    pending_capture: BTreeMap<Option<u64>, CaptureFrame>,
     next_id: u64,
     pub frame: u64,
     pub width: u32,
@@ -683,7 +692,18 @@ pub struct SceneGraph {
 }
 
 impl SceneGraph {
-    /// Creates a new headless scene graph at the given resolution (default `1920x1080`).
+    pub(crate) fn capture_frame(&mut self, root: Option<u64>) -> CaptureFrame {
+        self.pending_capture
+            .retain(|_, slot| std::rc::Rc::strong_count(slot) > 1);
+        self.pending_capture.entry(root).or_default().clone()
+    }
+    pub fn needs_capture(&self) -> bool {
+        !self.pending_capture.is_empty()
+    }
+    pub fn take_captures(&mut self) -> BTreeMap<Option<u64>, CaptureFrame> {
+        std::mem::take(&mut self.pending_capture)
+    }
+
     pub fn new(width: u32, height: u32, language: String, steam_os: bool) -> Self {
         Self {
             next_id: 1,
@@ -701,6 +721,7 @@ impl SceneGraph {
             steam_deck: false,
             exit_requested: false,
             input: InputRuntime::new(),
+            pending_capture: Default::default(),
             layers: BTreeMap::new(),
             layer_motion_resources: HashMap::new(),
             global_motion_resources: BTreeMap::new(),
@@ -1018,6 +1039,9 @@ impl SceneGraph {
             entry.motion_override = motion_override;
             entry.frame_override = frame_override;
             for (k, v) in child_vars {
+                if entry.variables.get(&k) != Some(&v) {
+                    entry.selector_age = Some(0.0);
+                }
                 if let Some(slot) = entry.variables.get_mut(&k) {
                     *slot = v;
                 } else {
@@ -1069,6 +1093,13 @@ impl SceneGraph {
 
         // 2. Advance playing motions.
         for motion in self.motions.values_mut() {
+            if !motion.paused {
+                for state in motion.child_overrides.values_mut() {
+                    if let Some(age) = state.selector_age.as_mut() {
+                        *age += dt_ticks;
+                    }
+                }
+            }
             if motion.playing && !motion.paused {
                 motion.tick_count += dt_ticks * motion.speed;
                 motion.eval_rev = motion.eval_rev.wrapping_add(1);
