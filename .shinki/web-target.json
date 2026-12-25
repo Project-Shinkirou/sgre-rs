@@ -1,3 +1,4 @@
 {
+  "descriptor": "crates/shinki/web/web.json",
   "target": "wasm32-unknown-unknown"
 }

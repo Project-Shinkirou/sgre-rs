@@ -4,7 +4,7 @@
 
 ## 使用
 
-1. 使用带有 Kaleido ADV Workshop 识别规则的 Windows x64 Manager。从本地导入 target/kaleido-windows-x86_64.zip，选择含原始 EXE 和 wind3d11data 的安装根目录。Windows 上需让 Manager 进程在 PATH 中找到 FFmpeg。
+1. 使用带有 Kaleido ADV Workshop 识别规则的 Windows x64 Manager。从本地导入 CoreKit 验证的 sgre-rs Windows x64 ZIP，选择含原始 EXE 和 wind3d11data 的安装根目录。Windows 上需让 Manager 进程在 PATH 中找到 FFmpeg。
 2. 核心默认简中。可选择 schinese、tchinese、en、ja。建议为每个安装指定独立绝对路径 save_root。默认保存到 %LOCALAPPDATA%/sgre-rs/shinki-kaleido/sgre。不要选用 Steam 原版存档目录。既有系统设置可能覆盖初始语言。
 3. Enter 确认，方向键选择，Esc 返回。正文中按数字 1 或 F9 打开系统菜单，选择 SAVE 和槽位。重新启动后在 CONTINUE 中选 LOAD，选择已存槽位，再向左选“是的”确认。F8 对应快速保存。鼠标移动和按下应按顺序传递。
 4. Release 桌面程序 sgre-app.exe 是独立运行时，使用自己的目录和音频前端。核心 ZIP 不含商业资源、游戏本体或 FFmpeg。
@@ -15,15 +15,14 @@
 
 ~~~sh
 ./x.sh build --locked --release -p shinki-kaleido -p sgre-app --lib --bins
-python crates/shinki/pack.py
 ./x.sh test --locked -p m2-host --lib
 ./x.sh test --locked -p m2-squirrel --test integration vm_tests
 ~~~
 
-所有无头验收都应显式指定时钟驱动的空音频后端。下方命令会在单独目录复制游戏并隔离存档，要求有足够的临时空间。短测试只能验证引擎选择及启动。不同运行速度下按键的时间点需要根据画面确认。
+将 SGRE_CORE_ZIP 设为已验证的核心 ZIP 路径。所有无头验收都应显式指定时钟驱动的空音频后端。下方命令会在单独目录复制游戏并隔离存档，要求有足够的临时空间。短测试只能验证引擎选择及启动。不同运行速度下按键的时间点需要根据画面确认。
 
 ~~~sh
-shinki-emu-manager headless --core target/kaleido-windows-x86_64.zip --game-dir "$SGRE_DIR" --audio-device nullaudiodevice --frames 600 --capture-frame 350 --output artifacts/boot
+shinki-emu-manager headless --core "$SGRE_CORE_ZIP" --game-dir "$SGRE_DIR" --audio-device nullaudiodevice --frames 600 --capture-frame 350 --output artifacts/boot
 ~~~
 
 ## 存档与画面

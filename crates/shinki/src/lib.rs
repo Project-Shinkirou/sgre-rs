@@ -132,7 +132,7 @@ unsafe extern "C" fn describe(output: *mut abi::Descriptor, error: *mut abi::Err
             format_count: FORMATS.len(),
             configuration: CONFIGURATION.as_ptr(),
             configuration_count: CONFIGURATION.len(),
-            display_name: abi::Bytes::from_static(b"Kaleido ADV Workshop"),
+            display_name: PLUGIN_ID,
             family_name: FAMILY_NAME,
             render: abi::RenderExtentSupport::default(),
         };

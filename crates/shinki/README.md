@@ -1,6 +1,6 @@
-# Kaleido for ShinkiEMU
+# sgre-rs for ShinkiEMU
 
-Kaleido runs a local Steam installation of STEINS;GATE RE:BOOT. It is an independent CoreKit v4 core, packaged in the ShinkiEMU v2 format. Use a Manager build that recognizes the kaleido family. Select the installation root containing sgre_steam.exe and wind3d11data. The game, FFmpeg and Manager are not bundled.
+sgre-rs runs a local Steam installation of STEINS;GATE RE:BOOT. It is an independent CoreKit v4 core, packaged in the ShinkiEMU v2 format. Use Manager 0.8.1 or later for Kaleido ADV Workshop detection. Select the installation root containing sgre_steam.exe and wind3d11data. The game, FFmpeg and Manager are not bundled.
 
 | Platform | Runtime | Package target |
 | --- | --- | --- |
@@ -20,10 +20,7 @@ Run these from the repository root. Windows users can invoke Cargo through ./x.s
 
 ~~~sh
 cargo build --locked --release -p shinki-kaleido
-python crates/shinki/pack.py
 cargo ndk -t arm64-v8a -t x86_64 --platform 26 build --locked --release -p shinki-kaleido
-python crates/shinki/pack.py --target aarch64-linux-android
-python crates/shinki/pack.py --target x86_64-linux-android
 python crates/shinki/web/build.py --manager ../ShinkiEMU
 ~~~
 
@@ -37,4 +34,6 @@ The adapter uses CoreKit e1de471. The ABI boundary and CPU lease plumbing were a
 
 Starting with release 0.1.1, the registered fork ID is `sgre-rs`. The engine family remains `kaleido`. For users of the earlier local package (`shinki.emu.kaleido`), select the new core and keep the existing save directory. Back up saves before switching.
 
-The release tag names the user-facing version. Catalog ZIPs use the CoreKit fork version derived from the upstream commit, adapter commit and reviewed sequence in `.shinki/release-attribution.json`. After building the five local packages from a clean commit, run `python crates/shinki/release.py --corekit /path/to/ShinkiEMU-CoreKit --out target/catalog <native-zips> <web-zip>` using CoreKit e1de471. The verifier checks each output before copying it into the release directory.
+The release tag names the user-facing version. Catalog ZIPs use the CoreKit fork version derived from the upstream commit, adapter commit and reviewed sequence in `.shinki/release-attribution.json`.
+
+Use the adapter branch workflow in `.github/workflows/ci.yml`. Native jobs build through `.shinki/core-ci.py` and CoreKit, including runtime dependencies and notices. Web staging uses the same release identity. Publication requires a fresh sequence, a matching external release tag and a commit reachable from the tracked shinki adapter branch. The existing 0.1.1 sequence is already published.

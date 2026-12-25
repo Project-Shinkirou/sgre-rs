@@ -2442,6 +2442,7 @@ dependencies = [
  "m2-host",
  "m2-render",
  "pollster",
+ "serde_json",
  "sgre-android",
  "sgre-app",
  "sgre-web",

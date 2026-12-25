@@ -1,0 +1,113 @@
+name: sgre-rs CoreKit
+on:
+  pull_request:
+    branches: [shinki]
+  workflow_dispatch:
+  push:
+    tags: ['*-shinki-[0-9]+']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  plan:
+    if: github.repository == 'Project-Shinkirou/sgre-rs' && (github.event_name != 'push' || github.event.created)
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        shell: bash
+        env:
+          ROWS: >-
+            [
+              {"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-24.04"},
+              {"target":"x86_64-pc-windows-msvc","runner":"windows-2022"},
+              {"target":"aarch64-linux-android","runner":"ubuntu-24.04"},
+              {"target":"x86_64-linux-android","runner":"ubuntu-24.04"},
+              {"target":"aarch64-apple-darwin","runner":"macos-15"},
+              {"target":"x86_64-apple-darwin","runner":"macos-15-intel"}
+            ]
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            git merge-base --is-ancestor HEAD origin/shinki
+            test "${GITHUB_REF_NAME##*-}" = "$(jq -er .release_sequence .shinki/release-attribution.json)"
+          elif [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            ROWS=$(jq -c '.[0:1]' <<< "$ROWS")
+          fi
+          echo "matrix=$(jq -c '{include:.}' <<< "$ROWS")" >> "$GITHUB_OUTPUT"
+          echo "targets=$(jq -c 'map(.target) + ["wasm32-unknown-unknown"]' <<< "$ROWS")" >> "$GITHUB_OUTPUT"
+  native:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@c612e75901bfaba6ba1ab543f3eb254d337e7c32
+    with:
+      corekit-rev: c612e75901bfaba6ba1ab543f3eb254d337e7c32
+      platform-setup: true
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
+      mode: standalone
+      plugin-id: sgre-rs
+      producer: shinki-kaleido
+      attribution: .shinki/release-attribution.json
+      upload: ${{ github.event_name == 'push' }}
+  web:
+    needs: plan
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: producer
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Project-Shinkirou/ShinkiEMU-CoreKit
+          ref: c612e75901bfaba6ba1ab543f3eb254d337e7c32
+          path: corekit
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Project-Shinkirou/ShinkiEMU
+          ref: 5400fe90d71a1987418146e969900973548155fd
+          path: manager
+          sparse-checkout: Platforms/Web
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked wasm-bindgen-cli --version 0.2.130
+          python3 -B producer/crates/shinki/web/build.py --manager manager
+          python3 -B corekit/tools/core-ci/stage_web.py --source producer --commit "$GITHUB_SHA" \
+            --repo "https://github.com/$GITHUB_REPOSITORY" --plugin sgre-rs --target wasm32-unknown-unknown \
+            --attribution .shinki/release-attribution.json --bundle producer/target/web-feed/v2/sgre-rs-web.zip --output staged
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: standalone-sgre-rs-wasm32-unknown-unknown
+          path: staged/
+          if-no-files-found: error
+  publish:
+    needs: [plan, native, web]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: write
+      actions: read
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@c612e75901bfaba6ba1ab543f3eb254d337e7c32
+    with:
+      corekit-rev: c612e75901bfaba6ba1ab543f3eb254d337e7c32
+      plugin-id: sgre-rs
+      attribution: .shinki/release-attribution.json
+      targets: ${{ needs.plan.outputs.targets }}
+      artifact-pattern: standalone-sgre-rs-*
