@@ -186,7 +186,19 @@ pub fn run(
     } else {
         DEFAULT_VRAM_BUDGET_BYTES
     };
-    let mut r = pollster::block_on(Renderer::headless_on(instance, budget))?;
+    let mut shared = options.shared;
+    let mut r = if shared.is_some() {
+        let dx = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            ..Default::default()
+        });
+        pollster::block_on(Renderer::headless_on(&dx, budget)).or_else(|_| {
+            shared = None;
+            pollster::block_on(Renderer::headless_on(instance, budget))
+        })?
+    } else {
+        pollster::block_on(Renderer::headless_on(instance, budget))?
+    };
     #[cfg(target_os = "android")]
     let mut v = VideoManager::new(VideoSourceBackend::Local {
         data_root: data.clone(),
@@ -212,73 +224,258 @@ pub fn run(
     );
     h.boot()?;
     let mut f = FrameInput::default();
-    let mut pcm = vec![0.; 1600];
-    let start = Instant::now();
-    let mut next = start;
-    let mut pixels = Vec::new();
-    let result = (|| -> Result<()> {
-        let step = Duration::from_secs_f64(1. / 60.);
-        let mut generation = 0;
-        let mut catch_up = 0;
-        loop {
-            if cancel.load(Ordering::Acquire) || h.exit_requested() {
-                break;
-            }
-            if input.paused.load(Ordering::Acquire) {
-                #[cfg(target_os = "android")]
-                v.set_paused(true);
-                while input.paused.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                #[cfg(target_os = "android")]
-                v.set_paused(false);
-                next = Instant::now();
-                continue;
-            }
-            input.next(&mut f);
-            h.step(f)?;
-            ab.sync_with_host(&mut h);
-            v.update(&mut h, &mut r, Some(&mut ab), 1000. / 60.);
-            mixer.render_interleaved_f32(&mut pcm);
-            let Some(buffer) = sink.write(pcm).map_err(|e| anyhow::anyhow!("{e:?}"))? else {
-                break;
-            };
-            pcm = buffer;
-            r.capture_screens(&mut h.scene().borrow_mut(), &mut h.vfs().borrow_mut())?;
-            next += step;
-            // Keep the simulation, movie time and 800-frame PCM blocks in lockstep
-            // when software rendering takes longer than one presentation period.
-            if generation > 0 && next < Instant::now() && catch_up < 5 {
-                catch_up += 1;
-                continue;
-            }
-            catch_up = 0;
-            generation += 1;
-            r.render_scene_to_rgba8(
-                &h.scene().borrow(),
-                &mut h.vfs().borrow_mut(),
-                1920,
-                1080,
-                &mut pixels,
-            )?;
-            let frame = Frame {
-                pixels: Arc::new(std::mem::take(&mut pixels)),
-                generation,
-                timestamp_ns: start.elapsed().as_nanos() as u64,
-            };
-
-            let previous = canvas.output.lock().unwrap().replace(frame);
-            pixels = previous
-                .and_then(|p| Arc::try_unwrap(p.pixels).ok())
-                .unwrap_or_default();
-
-            if next.elapsed() > Duration::from_millis(100) {
-                next = Instant::now();
-            }
-            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    let size = wgpu::Extent3d {
+        width: 1920,
+        height: 1080,
+        depth_or_array_layers: 1,
+    };
+    // Host-owned sessions never allocate a private presentation texture.
+    let mut local: Option<(wgpu::Texture, wgpu::TextureView)> = None;
+    // Keep the native allocation alive through the host's return fence,
+    // including cancellation and unwind. No CPU wait in the frame loop.
+    struct Drain(wgpu::Queue, wgpu::Device);
+    impl Drop for Drain {
+        fn drop(&mut self) {
+            let done = self.0.submit(std::iter::empty());
+            self.1.poll(wgpu::Maintain::WaitForSubmissionIndex(done));
         }
-        Ok(())
-    })();
+    }
+    let _drain = shared
+        .as_ref()
+        .map(|_| Drain(r.queue().clone(), r.device().clone()));
+    let device = r.device().clone();
+    let result = std::thread::scope(|scope| -> Result<()> {
+        use std::sync::mpsc::{TrySendError, sync_channel};
+        // Bound GPU work to two in-flight frames. FIFO publication preserves identity.
+        let (recycle, free) = sync_channel(2);
+        // Shared sessions need no MAP_READ storage. Allocate only on fallback.
+        let mut initialize = Some(recycle.clone());
+        let (submit, pending) = sync_channel::<(wgpu::Buffer, u64, u64)>(2);
+        let read_device = device.clone();
+        let reader = scope.spawn(move || -> Result<()> {
+            let mut pixels = Vec::new();
+            for (buffer, generation, timestamp_ns) in pending {
+                let slice = buffer.slice(..);
+                let (tx, rx) = sync_channel(1);
+                slice.map_async(wgpu::MapMode::Read, move |status| {
+                    let _ = tx.send(status);
+                });
+                read_device.poll(wgpu::Maintain::Wait);
+                rx.recv()??;
+                pixels.clear();
+                pixels.extend_from_slice(&slice.get_mapped_range());
+                buffer.unmap();
+                let previous = canvas.output.lock().unwrap().replace(Frame {
+                    pixels: Arc::new(pixels),
+                    generation,
+                    timestamp_ns,
+                });
+                pixels = previous
+                    .and_then(|p| Arc::try_unwrap(p.pixels).ok())
+                    .unwrap_or_default();
+                if recycle.send(buffer).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        });
+        // One block may queue behind the writer. Recycle PCM without dropping samples.
+        let (send_audio, blocks) = sync_channel::<Vec<f32>>(1);
+        let (give_back, pool) = sync_channel(3);
+        for _ in 0..3 {
+            give_back.send(vec![0.; 1600]).unwrap();
+        }
+        let writer = scope.spawn(move || -> Result<()> {
+            for pcm in blocks {
+                let Some(buffer) = sink.write(pcm).map_err(|e| anyhow::anyhow!("{e:?}"))? else {
+                    break;
+                };
+                if give_back.send(buffer).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        });
+        let start = Instant::now();
+        let tick = Duration::from_secs_f64(1. / 60.);
+        let mut last = start;
+        let mut accumulated = tick;
+        let mut generation = 0;
+        let trace = std::env::var_os("SHINKI_SGRE_TIMINGS").is_some();
+        let mut report = start;
+        let mut elapsed = [Duration::ZERO; 4];
+        let mut draws = 0u64;
+        let mut steps = 0u64;
+        let playback = (|| -> Result<()> {
+            'frames: while !cancel.load(Ordering::Acquire) && !h.exit_requested() {
+                if input.paused.load(Ordering::Acquire) {
+                    #[cfg(target_os = "android")]
+                    v.set_paused(true);
+                    while input.paused.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    #[cfg(target_os = "android")]
+                    v.set_paused(false);
+                    last = Instant::now();
+                    accumulated = tick;
+                    continue;
+                }
+                let now = Instant::now();
+                // Bound total debt as well as catch-up work. A stalled output
+                // must not put every future draw into catch-up mode.
+                accumulated =
+                    (accumulated + now.duration_since(last)).min(Duration::from_millis(100));
+                last = now;
+                if accumulated < tick {
+                    std::thread::sleep(tick - accumulated);
+                    continue;
+                }
+                // As in sgre-app, catch up simulation before drawing, never skip
+                // the draw merely because the current step missed its deadline.
+                for _ in 0..4 {
+                    if accumulated < tick || h.exit_requested() || cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let step_start = Instant::now();
+                    input.next(&mut f);
+                    h.step(f)?;
+                    ab.sync_with_host(&mut h);
+                    v.update(&mut h, &mut r, Some(&mut ab), 1000. / 60.);
+                    elapsed[0] += step_start.elapsed();
+                    let audio_start = Instant::now();
+                    let Ok(mut pcm) = pool.recv() else {
+                        break 'frames;
+                    };
+                    mixer.render_interleaved_f32(&mut pcm);
+                    let paced = match send_audio.try_send(pcm) {
+                        Ok(()) => false,
+                        Err(TrySendError::Disconnected(_)) => break 'frames,
+                        Err(TrySendError::Full(block)) => {
+                            if send_audio.send(block).is_err() {
+                                break 'frames;
+                            }
+                            true
+                        }
+                    };
+                    elapsed[1] += audio_start.elapsed();
+                    steps += 1;
+                    accumulated -= tick;
+                    // A full queue means the host audio clock is already pacing
+                    // us. Don't wait for a second audio period before drawing.
+                    if paced {
+                        accumulated = accumulated.min(tick);
+                        break;
+                    }
+                }
+                if h.exit_requested() || cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                r.capture_screens(&mut h.scene().borrow_mut(), &mut h.vfs().borrow_mut())?;
+                let draw_start = Instant::now();
+                generation += 1;
+                let timestamp = start.elapsed().as_nanos() as u64;
+                let draw = |r: &mut Renderer, view: &wgpu::TextureView| {
+                    r.render_scene(
+                        &h.scene().borrow(),
+                        &mut h.vfs().borrow_mut(),
+                        view,
+                        size.width,
+                        size.height,
+                    );
+                };
+                let hosted = shared.as_mut().is_some_and(|output| {
+                    output.draw_host(&device, size, generation, timestamp, |view| {
+                        draw(&mut r, view)
+                    })
+                });
+                if !hosted {
+                    let (target, view) = local.get_or_insert_with(|| {
+                        let texture = device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("SGRE private presentation"),
+                            size,
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                | wgpu::TextureUsages::COPY_SRC,
+                            view_formats: &[],
+                        });
+                        let view = texture.create_view(&Default::default());
+                        (texture, view)
+                    });
+                    draw(&mut r, view);
+                    let sent = shared.as_ref().is_some_and(|output| {
+                        output.present_core(&device, target, generation, timestamp)
+                    });
+                    if !sent {
+                        shared = None;
+                        if let Some(recycle) = initialize.take() {
+                            for _ in 0..2 {
+                                recycle
+                                    .send(r.device().create_buffer(&wgpu::BufferDescriptor {
+                                        label: Some("SGRE readback"),
+                                        size: 1920 * 1080 * 4,
+                                        usage: wgpu::BufferUsages::COPY_DST
+                                            | wgpu::BufferUsages::MAP_READ,
+                                        mapped_at_creation: false,
+                                    }))
+                                    .unwrap();
+                            }
+                        }
+                        let waiting = Instant::now();
+                        let Ok(buffer) = free.recv() else { break };
+                        elapsed[2] += waiting.elapsed();
+                        let mut encoder = r.device().create_command_encoder(&Default::default());
+                        encoder.copy_texture_to_buffer(
+                            target.as_image_copy(),
+                            wgpu::TexelCopyBufferInfo {
+                                buffer: &buffer,
+                                layout: wgpu::TexelCopyBufferLayout {
+                                    offset: 0,
+                                    bytes_per_row: Some(1920 * 4),
+                                    rows_per_image: Some(1080),
+                                },
+                            },
+                            size,
+                        );
+                        r.queue().submit([encoder.finish()]);
+                        if submit
+                            .send((buffer, generation, start.elapsed().as_nanos() as u64))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+                elapsed[3] += draw_start.elapsed();
+                draws += 1;
+                if trace && report.elapsed() >= Duration::from_secs(5) {
+                    eprintln!(
+                        "SGRE {:.2} submitted fps, {} draws, {} steps, cumulative step/audio/readback wait/submit {:?}",
+                        draws as f64 / report.elapsed().as_secs_f64(),
+                        draws,
+                        steps,
+                        elapsed
+                    );
+                    draws = 0;
+                    steps = 0;
+                    elapsed = [Duration::ZERO; 4];
+                    report = Instant::now();
+                }
+            }
+            Ok(())
+        })();
+        drop(submit);
+        drop(send_audio);
+        reader
+            .join()
+            .map_err(|_| anyhow::anyhow!("readback thread panicked"))??;
+        writer
+            .join()
+            .map_err(|_| anyhow::anyhow!("audio thread panicked"))??;
+        playback
+    });
     v.stop_all(&mut r, Some(&ab));
     result
 }

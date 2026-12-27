@@ -37,3 +37,18 @@ Starting with release 0.1.1, the registered fork ID is `sgre-rs`. The engine fam
 The release tag names the user-facing version. Catalog ZIPs use the CoreKit fork version derived from the upstream commit, adapter commit and reviewed sequence in `.shinki/release-attribution.json`.
 
 Use the adapter branch workflow in `.github/workflows/ci.yml`. Native jobs build through `.shinki/core-ci.py` and CoreKit, including runtime dependencies and notices. Web staging uses the same release identity. Publication requires a fresh sequence, a matching external release tag and a commit reachable from the tracked shinki adapter branch. The existing 0.1.1 sequence is already published.
+
+## Native presentation
+
+On Windows the adapter negotiates CoreKit GPU Interop v1 with the D3D12 v1
+backend. It first renders directly into a Manager-owned target. If that
+format or target is unavailable, it can submit a private texture for a GPU
+copy. Older hosts can use the original shared_texture service. A host without
+a compatible service receives CPU_FRAME. The same CPU path remains available
+after GPU submission fails. The adapter allocates private targets and CPU
+readback buffers only when needed.
+
+These paths preserve the engine's 1920×1080 logical coordinates and fixed
+internal resolution, clocked PCM and scripted screen captures. The final
+texture can use host output filtering. Per-asset upscaling would require
+layer or asset registration. Web uses the existing browser adapter.

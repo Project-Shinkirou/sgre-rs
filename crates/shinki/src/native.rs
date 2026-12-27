@@ -94,12 +94,14 @@ unsafe extern "C" fn initialize(
 }
 
 struct OpenOptions {
+    shared: Option<SharedOutput>,
     language: String,
     saves: Option<PathBuf>,
 }
 
 fn parse_config(entries: &[abi::ConfigEntry]) -> Result<OpenOptions, String> {
     let mut options = OpenOptions {
+        shared: None,
         language: "schinese".into(),
         saves: None,
     };
@@ -187,8 +189,9 @@ pub(super) unsafe extern "C" fn open(
                 "too many configuration entries".into(),
             ));
         }
-        let options =
+        let mut options =
             parse_config(entries).map_err(|m| (abi::INVALID_ARGUMENT, "KALEIDO_CONFIG", m))?;
+        options.shared = unsafe { SharedOutput::negotiate(request) };
         let path_text = unsafe { request.game_path.text(32768) }.map_err(|_| {
             (
                 abi::INVALID_ARGUMENT,
@@ -556,3 +559,7 @@ pub(super) unsafe extern "C" fn extension(
         abi::UNSUPPORTED
     }
 }
+
+#[path = "interop.rs"]
+mod interop;
+use interop::SharedOutput;
