@@ -17,6 +17,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       targets: ${{ steps.plan.outputs.targets }}
+      web: ${{ steps.plan.outputs.web }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,35 +25,31 @@ jobs:
           fetch-depth: 0
       - id: plan
         shell: bash
-        env:
-          ROWS: >-
-            [
-              {"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-24.04"},
-              {"target":"x86_64-pc-windows-msvc","runner":"windows-2022"},
-              {"target":"aarch64-linux-android","runner":"ubuntu-24.04"},
-              {"target":"x86_64-linux-android","runner":"ubuntu-24.04"},
-              {"target":"aarch64-apple-darwin","runner":"macos-15"},
-              {"target":"x86_64-apple-darwin","runner":"macos-15-intel"}
-            ]
         run: |
           set -euo pipefail
+          ROWS=$(jq -ce 'select(length > 0 and (map(.target) | unique | length) == length)' .shinki/targets.json)
           if [[ $GITHUB_REF_TYPE == tag ]]; then
             git merge-base --is-ancestor HEAD origin/shinki
-            test "${GITHUB_REF_NAME##*-}" = "$(jq -er .release_sequence .shinki/release-attribution.json)"
+            descriptor=$(jq -er .descriptor .shinki/web-target.json)
+            version=$(jq -er .version "$descriptor")
+            sequence=$(jq -er .release_sequence .shinki/release-attribution.json)
+            test "$GITHUB_REF_NAME" = "$version-shinki-$sequence"
           elif [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             ROWS=$(jq -c '.[0:1]' <<< "$ROWS")
           fi
           echo "matrix=$(jq -c '{include:.}' <<< "$ROWS")" >> "$GITHUB_OUTPUT"
-          echo "targets=$(jq -c 'map(.target) + ["wasm32-unknown-unknown"]' <<< "$ROWS")" >> "$GITHUB_OUTPUT"
+          web=$(jq -er '.target | select(. == "wasm32-unknown-unknown")' .shinki/web-target.json)
+          echo "web=$web" >> "$GITHUB_OUTPUT"
+          echo "targets=$(jq -c --arg web "$web" 'map(.target) + [$web]' <<< "$ROWS")" >> "$GITHUB_OUTPUT"
   native:
     needs: plan
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@de186c4dc8a4c6b5da31b986d3fd4b2b01783e7f
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@0799e98441e2d7ae71405dd9f212df2a72a4225e
     with:
-      corekit-rev: de186c4dc8a4c6b5da31b986d3fd4b2b01783e7f
+      corekit-rev: 0799e98441e2d7ae71405dd9f212df2a72a4225e
       platform-setup: true
       runner: ${{ matrix.runner }}
       target: ${{ matrix.target }}
@@ -63,6 +60,8 @@ jobs:
       upload: ${{ github.event_name == 'push' }}
   web:
     needs: plan
+    env:
+      WEB_TARGET: ${{ needs.plan.outputs.web }}
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
@@ -73,7 +72,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: Project-Shinkirou/ShinkiEMU-CoreKit
-          ref: de186c4dc8a4c6b5da31b986d3fd4b2b01783e7f
+          ref: 0799e98441e2d7ae71405dd9f212df2a72a4225e
           path: corekit
           persist-credentials: false
       - uses: actions/checkout@v7
@@ -86,11 +85,11 @@ jobs:
       - shell: bash
         run: |
           set -euo pipefail
-          rustup target add wasm32-unknown-unknown
+          rustup target add "$WEB_TARGET"
           cargo install --locked wasm-bindgen-cli --version 0.2.130
           python3 -B producer/crates/shinki/web/build.py --manager manager
           python3 -B corekit/tools/core-ci/stage_web.py --source producer --commit "$GITHUB_SHA" \
-            --repo "https://github.com/$GITHUB_REPOSITORY" --plugin sgre-rs --target wasm32-unknown-unknown \
+            --repo "https://github.com/$GITHUB_REPOSITORY" --plugin sgre-rs --target "$WEB_TARGET" \
             --attribution .shinki/release-attribution.json --bundle producer/target/web-feed/v2/sgre-rs-web.zip --output staged
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'push'
@@ -104,9 +103,9 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@de186c4dc8a4c6b5da31b986d3fd4b2b01783e7f
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@0799e98441e2d7ae71405dd9f212df2a72a4225e
     with:
-      corekit-rev: de186c4dc8a4c6b5da31b986d3fd4b2b01783e7f
+      corekit-rev: 0799e98441e2d7ae71405dd9f212df2a72a4225e
       plugin-id: sgre-rs
       attribution: .shinki/release-attribution.json
       targets: ${{ needs.plan.outputs.targets }}

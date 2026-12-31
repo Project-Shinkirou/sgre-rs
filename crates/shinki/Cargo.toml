@@ -12,12 +12,12 @@ crate-type = ["cdylib"]
 [dependencies]
 anyhow.workspace = true
 m2-host = { path = "../m2-host" }
-shinki-emu-abi = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "de186c4dc8a4c6b5da31b986d3fd4b2b01783e7f" }
+shinki-emu-abi = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "0799e98441e2d7ae71405dd9f212df2a72a4225e" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 m2-render = { path = "../m2-render" }
 pollster = "0.4"
 wgpu = "24"
-shinki-emu-sdk = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "de186c4dc8a4c6b5da31b986d3fd4b2b01783e7f", default-features = false, features = ["runtime"] }
+shinki-emu-sdk = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "0799e98441e2d7ae71405dd9f212df2a72a4225e", default-features = false, features = ["runtime"] }
 [target.'cfg(target_os = "android")'.dependencies]
 sgre-android = { path = "../sgre-android", default-features = false }
 
